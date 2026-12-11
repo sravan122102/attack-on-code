@@ -1,0 +1,180 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Outfit", system-ui, -apple-system, sans-serif;
+  --font-display: "Silkscreen", "JetBrains Mono", monospace;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: #0E0B1E;
+    color: #F8FAFC;
+  }
+}
+
+.font-arcade {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pixel-art {
+  image-rendering: pixelated;
+}
+
+/* Vibrant arcade button press feedback */
+.arcade-press {
+  transition: transform 100ms ease, box-shadow 150ms ease, filter 150ms ease;
+}
+
+.arcade-press:active {
+  transform: translateY(2px) scale(0.985);
+}
+
+/* Hanging stickman gentle pendulum swing */
+@keyframes rope-swing {
+  0%, 100% {
+    transform: rotate(-4.5deg);
+  }
+  50% {
+    transform: rotate(4.5deg);
+  }
+}
+
+.animate-rope-swing {
+  transform-origin: top center;
+  animation: rope-swing 2.8s ease-in-out infinite;
+}
+
+/* Excited fast swing when running tests */
+@keyframes rope-swing-fast {
+  0%, 100% {
+    transform: rotate(-8deg);
+  }
+  50% {
+    transform: rotate(8deg);
+  }
+}
+
+.animate-rope-swing-fast {
+  transform-origin: top center;
+  animation: rope-swing-fast 0.65s ease-in-out infinite;
+}
+
+/* Bubbling plasma pit wave flow */
+@keyframes plasma-flow {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-60px);
+  }
+}
+
+.animate-plasma {
+  animation: plasma-flow 2.4s linear infinite;
+}
+
+/* Victory bounce */
+@keyframes victory-hop {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
+.animate-victory-hop {
+  animation: victory-hop 0.7s ease-in-out infinite;
+}
+
+/* Celebratory confetti float */
+@keyframes confetti-burst {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.5);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-8px) scale(1.1);
+  }
+  100% {
+    opacity: 0.9;
+    transform: translateY(0px) scale(1);
+  }
+}
+
+.animate-confetti {
+  animation: confetti-burst 0.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Screen shake on rope snap / failure */
+@keyframes arena-shake {
+  0%, 100% { transform: translateX(0); }
+  15% { transform: translateX(-7px) rotate(-0.4deg); }
+  30% { transform: translateX(7px) rotate(0.4deg); }
+  45% { transform: translateX(-5px); }
+  60% { transform: translateX(5px); }
+  75% { transform: translateX(-2px); }
+}
+
+.animate-shake {
+  animation: arena-shake 0.42s ease-in-out;
+}
+
+/* Floating combo / life / knockout callout */
+@keyframes float-up {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.85);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(0) scale(1.06);
+  }
+  80% {
+    opacity: 1;
+    transform: translateY(-10px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-22px) scale(0.95);
+  }
+}
+
+.animate-float-up {
+  animation: float-up 1.2s ease-out forwards;
+}
+
+/* Subtle CRT scanline overlay (optional user toggle) */
+.crt-overlay {
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0) 0px,
+    rgba(255, 255, 255, 0) 2px,
+    rgba(0, 0, 0, 0.14) 3px,
+    rgba(0, 0, 0, 0.14) 4px
+  );
+  mix-blend-mode: multiply;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-rope-swing,
+  .animate-rope-swing-fast,
+  .animate-plasma,
+  .animate-victory-hop,
+  .animate-confetti,
+  .animate-shake,
+  .animate-float-up {
+    animation: none !important;
+  }
+}

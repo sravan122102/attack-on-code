@@ -1,0 +1,309 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account record with PII isolated from public leaderboard views.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["student", "staff"]
+        },
+        "batchName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["python", "cpp", "java", "c"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "handle",
+        "role",
+        "batchName",
+        "preferredLanguage",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public gaming profile and live leaderboard stats with zero PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "batchName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "rating": {
+          "type": "integer"
+        },
+        "xp": {
+          "type": "integer"
+        },
+        "streak": {
+          "type": "integer"
+        },
+        "solvedCount": {
+          "type": "integer"
+        },
+        "solvedIds": {
+          "type": "array"
+        },
+        "livesEarned": {
+          "type": "integer"
+        },
+        "totalScore": {
+          "type": "integer"
+        },
+        "avgRuntimeMs": {
+          "type": "integer"
+        },
+        "primaryLanguage": {
+          "type": "string",
+          "enum": ["python", "cpp", "java", "c"]
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "handle",
+        "displayName",
+        "batchName",
+        "rating",
+        "xp",
+        "streak",
+        "solvedCount",
+        "solvedIds",
+        "livesEarned",
+        "totalScore",
+        "avgRuntimeMs",
+        "primaryLanguage",
+        "isPublic",
+        "updatedAt"
+      ]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "User-scoped code submission and verdict record.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "contestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "problemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "problemCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "problemTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "language": {
+          "type": "string",
+          "enum": ["python", "cpp", "java", "c"]
+        },
+        "verdict": {
+          "type": "string",
+          "enum": ["ACCEPTED", "WRONG_ANSWER", "TIME_LIMIT_EXCEEDED", "RUNTIME_ERROR", "COMPILE_ERROR"]
+        },
+        "passedCount": {
+          "type": "integer"
+        },
+        "totalCount": {
+          "type": "integer"
+        },
+        "runtimeMs": {
+          "type": "integer"
+        },
+        "complexity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "score": {
+          "type": "integer"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "contestId",
+        "problemId",
+        "problemCode",
+        "problemTitle",
+        "language",
+        "verdict",
+        "passedCount",
+        "totalCount",
+        "runtimeMs",
+        "complexity",
+        "score",
+        "code",
+        "createdAt"
+      ]
+    },
+    "Contest": {
+      "title": "Contest",
+      "description": "Competitive coding contest with join code and curated problem IDs.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "joinCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Live", "Upcoming", "Ended"]
+        },
+        "durationMinutes": {
+          "type": "integer"
+        },
+        "problemIds": {
+          "type": "array"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantCount": {
+          "type": "integer"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "title",
+        "joinCode",
+        "status",
+        "durationMinutes",
+        "problemIds",
+        "createdBy",
+        "participantCount",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles containing PII (email); strictly owner/admin only."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public gaming leaderboard entries without PII."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Per-user code submissions and verdict history."
+    },
+    "/contests/{contestId}": {
+      "schema": { "$ref": "#/entities/Contest" },
+      "description": "User-created contests with join codes and problem lists."
+    }
+  }
+}

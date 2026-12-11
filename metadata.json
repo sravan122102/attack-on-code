@@ -1,0 +1,6 @@
+{
+  "name": "BytePit",
+  "description": "An arcade-themed competitive programming platform with a stickman code judge, live high-score leaderboards, staff contest studio, and full microservices architecture blueprint.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
