@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Cpu,
   Lightbulb,
   Play,
   Plus,
@@ -13,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  CodeDiagnostic,
   Contest,
   Language,
   Problem,
@@ -22,7 +25,7 @@ import {
   TestCaseResult,
   Verdict,
 } from '../types';
-import { buildEvaluationPlan, initialTestResults } from '../utils/judgeEngine';
+import { initialTestResults, runRealCompilerJudge } from '../utils/judgeEngine';
 import { soundEngine } from '../utils/soundEngine';
 import { StickmanStage } from './StickmanStage';
 
@@ -40,11 +43,11 @@ interface ArenaViewProps {
   onSubmissionComplete: (record: SubmissionRecord, scoreBreakdown: ScoreBreakdown) => void;
 }
 
-const LANGUAGES: { id: Language; label: string; badge: string }[] = [
-  { id: 'python', label: 'Python 3', badge: 'py' },
-  { id: 'cpp', label: 'C++ 20', badge: 'cpp' },
-  { id: 'java', label: 'Java 21', badge: 'java' },
-  { id: 'c', label: 'C 17', badge: 'c' },
+const LANGUAGES: { id: Language; label: string; engine: string }[] = [
+  { id: 'python', label: 'Python 3', engine: 'python3 3.11' },
+  { id: 'cpp', label: 'C++ 20', engine: 'g++ 12.2 -O2' },
+  { id: 'c', label: 'C 17', engine: 'gcc 12.2 -O2' },
+  { id: 'java', label: 'Java 21', engine: 'Java Analyzer' },
 ];
 
 export const ArenaView: React.FC<ArenaViewProps> = ({
@@ -67,13 +70,16 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   const problem = problems[problemIndex] || problems[0];
 
   const [language, setLanguage] = useState<Language>(defaultLanguage);
-  // IMPORTANT: Always initialize with the EMPTY function-oriented stub — NEVER a pre-filled solution!
   const [code, setCode] = useState<string>(problem.starterCode[defaultLanguage]);
   const [leftTab, setLeftTab] = useState<'description' | 'submissions'>('description');
   const [showHint, setShowHint] = useState<boolean>(false);
 
-  // Stickman & judge state
+  // Real compiler & Stickman state
   const [verdict, setVerdict] = useState<Verdict>('IDLE');
+  const [compilerName, setCompilerName] = useState<string>('');
+  const [diagnostics, setDiagnostics] = useState<CodeDiagnostic[]>([]);
+  const [rawCompilerOutput, setRawCompilerOutput] = useState<string | undefined>(undefined);
+  const [showRawCompiler, setShowRawCompiler] = useState<boolean>(false);
   const [results, setResults] = useState<TestCaseResult[]>(() => initialTestResults(problem));
   const [activeStep, setActiveStep] = useState<number>(-1);
   const [lives, setLives] = useState<number>(1);
@@ -94,6 +100,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   const [customInput, setCustomInput] = useState<string>('');
   const [customExpected, setCustomExpected] = useState<string>('');
 
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const timersRef = useRef<number[]>([]);
 
   const clearTimers = () => {
@@ -101,11 +108,13 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     timersRef.current = [];
   };
 
-  // Reset editor to EMPTY function stub when switching problems
   useEffect(() => {
     clearTimers();
     setCode(problem.starterCode[language]);
     setVerdict('IDLE');
+    setDiagnostics([]);
+    setRawCompilerOutput(undefined);
+    setShowRawCompiler(false);
     setResults(initialTestResults(problem));
     setActiveStep(-1);
     setLives(1);
@@ -117,7 +126,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     setConsoleTab('testcase');
   }, [problem.id]);
 
-  // Apply replay submission when student clicks a past submission
   useEffect(() => {
     if (replaySubmission && replaySubmission.problemId === problem.id) {
       setLanguage(replaySubmission.language);
@@ -128,10 +136,32 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
   useEffect(() => () => clearTimers(), []);
 
+  const errorLineSet = useMemo(
+    () => new Set(diagnostics.map((d) => d.line)),
+    [diagnostics]
+  );
+
+  const jumpToEditorLine = (lineNum: number) => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const lines = code.split('\n');
+    const targetIdx = Math.max(0, Math.min(lines.length - 1, lineNum - 1));
+    let offset = 0;
+    for (let i = 0; i < targetIdx; i++) {
+      offset += lines[i].length + 1;
+    }
+    el.focus();
+    el.setSelectionRange(offset, offset + (lines[targetIdx]?.length || 0));
+    soundEngine.playClick();
+  };
+
   const handleLanguageChange = (nextLang: Language) => {
+    clearTimers();
     setLanguage(nextLang);
     setCode(problem.starterCode[nextLang]);
     setVerdict('IDLE');
+    setDiagnostics([]);
+    setRawCompilerOutput(undefined);
     setResults(initialTestResults(problem));
     setCompileError(undefined);
     setScoreBreakdown(null);
@@ -142,6 +172,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     clearTimers();
     setCode(problem.starterCode[language]);
     setVerdict('IDLE');
+    setDiagnostics([]);
+    setRawCompilerOutput(undefined);
     setResults(initialTestResults(problem));
     setActiveStep(-1);
     setLives(1);
@@ -179,15 +211,16 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     soundEngine.playClick();
   };
 
-  const runJudge = (isFullSubmit: boolean) => {
+  const runJudge = async (isFullSubmit: boolean) => {
     clearTimers();
     soundEngine.playCompileStart();
     setConsoleTab('result');
 
     const casesToRun = isFullSubmit ? problem.testCases : publicCases;
-    const plan = buildEvaluationPlan(code, language, problem, contest, casesToRun);
-
     setVerdict('COMPILING');
+    setDiagnostics([]);
+    setRawCompilerOutput(undefined);
+    setShowRawCompiler(false);
     setCompileError(undefined);
     setScoreBreakdown(null);
     setActiveStep(-1);
@@ -203,15 +236,156 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       }))
     );
 
-    // Phase 1: Compilation check
-    const tCompile = window.setTimeout(() => {
-      if (plan.finalVerdict === 'COMPILE_ERROR') {
-        setVerdict('COMPILE_ERROR');
-        setCompileError(plan.compileErrorMsg);
-        setLives(0);
-        setShakeKey((k) => k + 1);
-        setLastFloatingEvent({ id: Date.now(), text: 'COMPILE ERROR!', tone: 'bad' });
-        soundEngine.playCompileError();
+    // Real backend compilation & execution via /api/judge!
+    const plan = await runRealCompilerJudge(
+      code,
+      language,
+      problem,
+      contest,
+      isFullSubmit,
+      casesToRun
+    );
+
+    setCompilerName(plan.compilerName);
+    setDiagnostics(plan.diagnostics || []);
+    setRawCompilerOutput(plan.rawCompilerOutput);
+
+    // Phase 1: Real Compile Error
+    if (plan.finalVerdict === 'COMPILE_ERROR') {
+      setVerdict('COMPILE_ERROR');
+      setCompileError(plan.compileErrorMsg);
+      setLives(0);
+      setShakeKey((k) => k + 1);
+      setLastFloatingEvent({
+        id: Date.now(),
+        text: plan.diagnostics[0]
+          ? `COMPILE ERROR · LINE ${plan.diagnostics[0].line}`
+          : 'COMPILE ERROR!',
+        tone: 'bad',
+      });
+      soundEngine.playCompileError();
+
+      if (isFullSubmit) {
+        onSubmissionComplete(
+          {
+            id: `sub-${Date.now()}`,
+            contestId: contest.id,
+            problemId: problem.id,
+            problemCode: problem.code,
+            problemTitle: problem.title,
+            language,
+            verdict: 'COMPILE_ERROR',
+            passedCount: 0,
+            totalCount: casesToRun.length,
+            runtimeMs: 0,
+            memoryKb: 0,
+            complexity: 'N/A',
+            score: 0,
+            submittedAt: 'Just now',
+            code,
+          },
+          plan.scoreBreakdown
+        );
+      }
+      return;
+    }
+
+    // Phase 2: Stream each compiled test case verdict to animate the hanging stickman!
+    setVerdict('RUNNING');
+
+    plan.testOutcomes.forEach((outcome, idx) => {
+      const startDelay = idx * 380;
+      const tStart = window.setTimeout(() => {
+        setActiveStep(idx);
+        setResults((prev) =>
+          prev.map((r, i) => (i === idx ? { ...r, status: 'RUNNING' } : r))
+        );
+      }, startDelay);
+
+      const tFinish = window.setTimeout(() => {
+        setResults((prev) =>
+          prev.map((r, i) =>
+            i === idx
+              ? {
+                  ...r,
+                  input: outcome.input,
+                  status: outcome.status,
+                  runtimeMs: outcome.runtimeMs,
+                  memoryKb: outcome.memoryKb,
+                  actualOutput: outcome.actualOutput,
+                  expectedOutput: outcome.expectedOutput,
+                  stdout: outcome.stdout,
+                }
+              : r
+          )
+        );
+
+        if (outcome.status === 'PASSED') {
+          setLives((l) => Math.min(casesToRun.length + 1, l + 1));
+          setLastFloatingEvent({
+            id: Date.now() + idx,
+            text: `+1 LIFE · HOIST ${idx + 1}/${casesToRun.length}!`,
+            tone: 'good',
+          });
+          soundEngine.playTestPass(idx);
+        } else {
+          setLives(0);
+          setVerdict(plan.finalVerdict);
+          setShakeKey((k) => k + 1);
+          setSelectedCaseIdx(Math.min(idx, casesToRun.length - 1));
+          setLastFloatingEvent({
+            id: Date.now() + idx,
+            text:
+              plan.diagnostics[0] && plan.finalVerdict === 'RUNTIME_ERROR'
+                ? `RUNTIME ERROR · LINE ${plan.diagnostics[0].line}`
+                : `ROPE SNAPPED ON CASE ${idx + 1}!`,
+            tone: 'bad',
+          });
+          soundEngine.playKnockdown();
+
+          if (isFullSubmit) {
+            const passed = plan.testOutcomes.filter((o) => o.status === 'PASSED').length;
+            onSubmissionComplete(
+              {
+                id: `sub-${Date.now()}`,
+                contestId: contest.id,
+                problemId: problem.id,
+                problemCode: problem.code,
+                problemTitle: problem.title,
+                language,
+                verdict: plan.finalVerdict,
+                passedCount: passed,
+                totalCount: casesToRun.length,
+                runtimeMs: plan.totalRuntimeMs,
+                memoryKb: plan.peakMemoryKb,
+                complexity: plan.detectedComplexity,
+                score: 0,
+                submittedAt: 'Just now',
+                code,
+              },
+              plan.scoreBreakdown
+            );
+          }
+        }
+      }, startDelay + 220);
+
+      timersRef.current.push(tStart, tFinish);
+    });
+
+    // Phase 3: Victory Rescue onto Golden Deck!
+    if (plan.finalVerdict === 'ACCEPTED') {
+      const doneDelay = plan.testOutcomes.length * 380 + 180;
+      const tDone = window.setTimeout(() => {
+        setVerdict('ACCEPTED');
+        setScoreBreakdown(plan.scoreBreakdown);
+        setLastFloatingEvent({
+          id: Date.now() + 99,
+          text: isFullSubmit
+            ? `TITAN SLAIN! +${plan.scoreBreakdown.xpEarned} XP`
+            : 'SAMPLES PASSED! READY TO SUBMIT',
+          tone: 'good',
+        });
+        soundEngine.playVictoryFanfare();
 
         if (isFullSubmit) {
           onSubmissionComplete(
@@ -222,147 +396,28 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               problemCode: problem.code,
               problemTitle: problem.title,
               language,
-              verdict: 'COMPILE_ERROR',
-              passedCount: 0,
+              verdict: 'ACCEPTED',
+              passedCount: casesToRun.length,
               totalCount: casesToRun.length,
-              runtimeMs: 0,
-              memoryKb: 0,
-              complexity: 'N/A',
-              score: 0,
+              runtimeMs: plan.totalRuntimeMs,
+              memoryKb: plan.peakMemoryKb,
+              complexity: plan.detectedComplexity,
+              score: plan.scoreBreakdown.totalScore,
               submittedAt: 'Just now',
               code,
             },
             plan.scoreBreakdown
           );
         }
-        return;
-      }
-
-      setVerdict('RUNNING');
-
-      // Phase 2: Stream each test case — hoisting the hanging stickman per pass!
-      plan.testOutcomes.forEach((outcome, idx) => {
-        const startDelay = idx * 440;
-        const tStart = window.setTimeout(() => {
-          setActiveStep(idx);
-          setResults((prev) =>
-            prev.map((r, i) => (i === idx ? { ...r, status: 'RUNNING' } : r))
-          );
-        }, startDelay);
-
-        const tFinish = window.setTimeout(() => {
-          setResults((prev) =>
-            prev.map((r, i) =>
-              i === idx
-                ? {
-                    ...r,
-                    status: outcome.status,
-                    runtimeMs: outcome.runtimeMs,
-                    memoryKb: outcome.memoryKb,
-                    actualOutput: outcome.actualOutput,
-                    expectedOutput: outcome.expectedOutput,
-                  }
-                : r
-            )
-          );
-
-          if (outcome.status === 'PASSED') {
-            setLives((l) => Math.min(casesToRun.length + 1, l + 1));
-            setLastFloatingEvent({
-              id: Date.now() + idx,
-              text: `+1 LIFE · HOIST ${idx + 1}/${casesToRun.length}!`,
-              tone: 'good',
-            });
-            soundEngine.playTestPass(idx);
-          } else {
-            setLives(0);
-            setVerdict(plan.finalVerdict);
-            setShakeKey((k) => k + 1);
-            setSelectedCaseIdx(Math.min(idx, casesToRun.length - 1));
-            setLastFloatingEvent({
-              id: Date.now() + idx,
-              text: `ROPE SNAPPED ON CASE ${idx + 1}!`,
-              tone: 'bad',
-            });
-            soundEngine.playKnockdown();
-
-            if (isFullSubmit) {
-              const passed = plan.testOutcomes.filter((o) => o.status === 'PASSED').length;
-              onSubmissionComplete(
-                {
-                  id: `sub-${Date.now()}`,
-                  contestId: contest.id,
-                  problemId: problem.id,
-                  problemCode: problem.code,
-                  problemTitle: problem.title,
-                  language,
-                  verdict: plan.finalVerdict,
-                  passedCount: passed,
-                  totalCount: casesToRun.length,
-                  runtimeMs: plan.totalRuntimeMs,
-                  memoryKb: plan.peakMemoryKb,
-                  complexity: plan.detectedComplexity,
-                  score: 0,
-                  submittedAt: 'Just now',
-                  code,
-                },
-                plan.scoreBreakdown
-              );
-            }
-          }
-        }, startDelay + 260);
-
-        timersRef.current.push(tStart, tFinish);
-      });
-
-      // Phase 3: Victory Rescue onto Golden Deck!
-      if (plan.finalVerdict === 'ACCEPTED') {
-        const doneDelay = plan.testOutcomes.length * 440 + 180;
-        const tDone = window.setTimeout(() => {
-          setVerdict('ACCEPTED');
-          setScoreBreakdown(plan.scoreBreakdown);
-          setLastFloatingEvent({
-            id: Date.now() + 99,
-            text: isFullSubmit
-              ? `TITAN SLAIN! +${plan.scoreBreakdown.xpEarned} XP`
-              : 'SAMPLES PASSED! READY TO SUBMIT',
-            tone: 'good',
-          });
-          soundEngine.playVictoryFanfare();
-
-          if (isFullSubmit) {
-            onSubmissionComplete(
-              {
-                id: `sub-${Date.now()}`,
-                contestId: contest.id,
-                problemId: problem.id,
-                problemCode: problem.code,
-                problemTitle: problem.title,
-                language,
-                verdict: 'ACCEPTED',
-                passedCount: casesToRun.length,
-                totalCount: casesToRun.length,
-                runtimeMs: plan.totalRuntimeMs,
-                memoryKb: plan.peakMemoryKb,
-                complexity: plan.detectedComplexity,
-                score: plan.scoreBreakdown.totalScore,
-                submittedAt: 'Just now',
-                code,
-              },
-              plan.scoreBreakdown
-            );
-          }
-        }, doneDelay);
-        timersRef.current.push(tDone);
-      }
-    }, 340);
-
-    timersRef.current.push(tCompile);
+      }, doneDelay);
+      timersRef.current.push(tDone);
+    }
   };
 
   const isBusy = verdict === 'COMPILING' || verdict === 'RUNNING';
   const lineCount = Math.max(12, code.split('\n').length);
   const isSolved = solvedIds.includes(problem.id);
+  const activeLangMeta = LANGUAGES.find((l) => l.id === language) || LANGUAGES[0];
 
   const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Tab') {
@@ -434,9 +489,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
-          <span className="text-[#A78BFA] tabular-nums">
-            Mission {problem.index}/150
-          </span>
+          <span className="text-[#A78BFA] tabular-nums">Mission {problem.index}/150</span>
           <span className="text-[#4C3D86]">·</span>
           <span className={`font-bold ${diffBadgeColor}`}>{problem.difficulty}</span>
           <span className="text-[#4C3D86]">·</span>
@@ -453,20 +506,23 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         </div>
       </div>
 
-      {/* SIGNATURE HANGING STICKMAN STAGE AT THE VERY TOP! */}
+      {/* SIGNATURE HANGING STICKMAN STAGE AT THE VERY TOP */}
       <StickmanStage
         verdict={verdict}
         results={results}
         activeStep={activeStep}
         lives={lives}
         maxLives={results.length + 1}
+        compilerName={compilerName}
+        diagnostics={diagnostics}
         compileError={compileError}
         scoreBreakdown={scoreBreakdown}
         lastFloatingEvent={lastFloatingEvent}
         shakeKey={shakeKey}
+        onJumpToLine={jumpToEditorLine}
       />
 
-      {/* LeetCode-Style Split-Pane Battleground: Left Problem Brief | Right Function Editor + Testcases */}
+      {/* LeetCode-Style Split-Pane Battleground */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* LEFT PANE: Problem Statement, Examples, Constraints & Submissions */}
         <section className="lg:col-span-5 rounded-2xl border border-[#2E235C] bg-[#161130] overflow-hidden flex flex-col">
@@ -499,7 +555,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           </div>
 
           {leftTab === 'description' ? (
-            <div className="p-5 space-y-5 max-h-[620px] overflow-y-auto">
+            <div className="p-5 space-y-5 max-h-[640px] overflow-y-auto">
               <div>
                 <h2 className="text-lg font-bold text-white flex items-center gap-2">
                   <span className="font-mono text-sm text-[#22D3EE]">{problem.code}</span>
@@ -516,7 +572,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
               <p className="text-sm text-[#E2E8F0] leading-relaxed">{problem.statement}</p>
 
-              {/* Concrete Examples */}
               <div className="space-y-3">
                 {problem.examples.map((ex, i) => (
                   <div
@@ -539,7 +594,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 ))}
               </div>
 
-              {/* Constraints */}
               <div className="space-y-2">
                 <div className="text-xs font-semibold text-[#E9D5FF]">Constraints</div>
                 <ul className="space-y-1 text-xs font-mono text-[#C4B5FD]">
@@ -552,7 +606,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 </ul>
               </div>
 
-              {/* Optional Student Hint Toggle (never reveals full solution!) */}
               <div className="pt-2 border-t border-[#2E235C]">
                 <button
                   type="button"
@@ -573,7 +626,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               </div>
             </div>
           ) : (
-            <div className="p-4 space-y-2.5 max-h-[620px] overflow-y-auto">
+            <div className="p-4 space-y-2.5 max-h-[640px] overflow-y-auto">
               {problemSubmissions.length === 0 ? (
                 <div className="py-10 text-center text-xs text-[#94A3B8]">
                   No submissions on {problem.title} yet. Type your function and launch an attack!
@@ -613,9 +666,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           )}
         </section>
 
-        {/* RIGHT PANE: Function-Oriented Code Editor + Interactive LeetCode Testcase Drawer */}
+        {/* RIGHT PANE: Function-Oriented Code Editor + LeetCode Compiler & Test Result Console */}
         <section className="lg:col-span-7 space-y-4">
-          {/* Code Editor Card */}
           <div className="rounded-2xl border border-[#2E235C] bg-[#161130] overflow-hidden shadow-xl">
             {/* Editor Toolbar */}
             <div className="px-4 py-2.5 border-b border-[#2E235C] bg-[#1B143B] flex flex-wrap items-center justify-between gap-3">
@@ -640,8 +692,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               </div>
 
               <div className="flex items-center gap-3">
-                <span className="hidden sm:inline text-[11px] font-mono text-[#A5F3FC]">
-                  Function-Only · Type Your Solution
+                <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-mono text-[#34D399]">
+                  <Cpu className="w-3.5 h-3.5" />
+                  <span>{activeLangMeta.engine}</span>
                 </span>
                 <button
                   type="button"
@@ -654,19 +707,36 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               </div>
             </div>
 
-            {/* Monospace Editor with Line Numbers */}
+            {/* Monospace Editor with Crimson Error-Line Highlights in Gutter */}
             <div className="relative flex bg-[#0C091A] font-mono text-[13px] leading-6">
               <div
                 aria-hidden="true"
-                className="select-none py-4 px-3 text-right text-[#5B4D8A] bg-[#090614] border-r border-[#1F173D] tabular-nums"
+                className="select-none py-4 px-2.5 text-right bg-[#090614] border-r border-[#1F173D] tabular-nums min-w-[46px]"
               >
-                {Array.from({ length: lineCount }).map((_, idx) => (
-                  <div key={idx}>{idx + 1}</div>
-                ))}
+                {Array.from({ length: lineCount }).map((_, idx) => {
+                  const ln = idx + 1;
+                  const hasErr = errorLineSet.has(ln);
+                  return (
+                    <div
+                      key={idx}
+                      className={`px-1 rounded ${
+                        hasErr
+                          ? 'bg-[#F43F8E]/30 text-[#FDA4AF] font-bold'
+                          : 'text-[#5B4D8A]'
+                      }`}
+                    >
+                      {hasErr ? `!${ln}` : ln}
+                    </div>
+                  );
+                })}
               </div>
               <textarea
+                ref={textareaRef}
                 value={code}
-                onChange={(e) => setCode(e.target.value)}
+                onChange={(e) => {
+                  setCode(e.target.value);
+                  if (diagnostics.length > 0) setDiagnostics([]);
+                }}
                 onKeyDown={handleEditorKeyDown}
                 spellCheck={false}
                 aria-label="Function-oriented code editor"
@@ -697,13 +767,13 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-gradient-to-r from-[#F43F8E] via-[#A855F7] to-[#22D3EE] hover:brightness-110 text-white font-bold text-xs shadow-lg shadow-[#F43F8E]/25 transition-all disabled:opacity-50 arcade-press"
                 >
                   <Swords className="w-4 h-4" />
-                  <span>{isBusy ? 'Attacking...' : 'Submit Attack'}</span>
+                  <span>{isBusy ? 'Compiling & Running...' : 'Submit Attack'}</span>
                 </button>
               </div>
             </div>
           </div>
 
-          {/* LeetCode-Style Interactive Testcase & Test Result Inspector */}
+          {/* LeetCode-Style Interactive Testcase & Compiler Diagnostics Console */}
           <div className="rounded-2xl border border-[#2E235C] bg-[#161130] overflow-hidden">
             <div className="px-4 py-2.5 border-b border-[#2E235C] bg-[#1B143B] flex items-center justify-between">
               <div className="flex items-center gap-4">
@@ -729,6 +799,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   }`}
                 >
                   <span>Test Result</span>
+                  {diagnostics.length > 0 && (
+                    <span className="text-[#F43F8E] font-mono">({diagnostics.length} err)</span>
+                  )}
                 </button>
               </div>
 
@@ -742,10 +815,73 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   <span>Custom Case</span>
                 </button>
               )}
+              {consoleTab === 'result' && compilerName && (
+                <span className="text-[11px] font-mono text-[#A78BFA]">{compilerName}</span>
+              )}
             </div>
 
-            <div className="p-4 space-y-3">
-              {/* Case Selector Buttons */}
+            <div className="p-4 space-y-4">
+              {/* LeetCode-style Detailed Line/Column Diagnostics Panel */}
+              {consoleTab === 'result' && diagnostics.length > 0 && (
+                <div className="rounded-xl border border-[#F43F8E]/60 bg-[#2B0919] p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-bold text-[#FDA4AF]">
+                      <AlertTriangle className="w-4 h-4 text-[#F43F8E]" />
+                      <span>
+                        {diagnostics[0].errorType || 'Compile Error'} ({diagnostics.length}{' '}
+                        {diagnostics.length === 1 ? 'issue' : 'issues'})
+                      </span>
+                    </div>
+                    {rawCompilerOutput && (
+                      <button
+                        type="button"
+                        onClick={() => setShowRawCompiler((v) => !v)}
+                        className="text-[11px] font-mono text-[#22D3EE] hover:underline"
+                      >
+                        {showRawCompiler ? 'Hide raw output' : 'Show full compiler output'}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {diagnostics.map((d, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-lg bg-[#14050E] border border-[#F43F8E]/35 p-3 font-mono text-xs space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => jumpToEditorLine(d.line)}
+                            className="text-[#FACC15] hover:underline font-bold"
+                          >
+                            Line {d.line}
+                            {d.column ? `, Col ${d.column}` : ''}
+                          </button>
+                          <span className="text-[11px] text-[#FDA4AF] uppercase">
+                            {d.severity}
+                          </span>
+                        </div>
+                        <div className="text-[#FECDD3]">{d.message}</div>
+                        {d.codeLine !== undefined && (
+                          <pre className="mt-1 p-2.5 rounded bg-[#090308] border border-[#3F1228] text-[12px] text-[#F8FAFC] overflow-x-auto leading-5">
+                            {`${String(d.line).padStart(3, ' ')} | ${d.codeLine}`}
+                            {d.caret ? `\n    | ${d.caret}` : ''}
+                          </pre>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {showRawCompiler && rawCompilerOutput && (
+                    <pre className="p-3 rounded-lg bg-[#090308] border border-[#3F1228] text-[11px] font-mono text-[#FDA4AF] overflow-x-auto max-h-48 overflow-y-auto whitespace-pre-wrap">
+                      {rawCompilerOutput}
+                    </pre>
+                  )}
+                </div>
+              )}
+
+              {/* Case Selector Tabs */}
               <div className="flex flex-wrap items-center gap-2">
                 {(consoleTab === 'testcase' ? publicCases : results).map((item, idx) => {
                   const active = selectedCaseIdx === idx;
@@ -821,33 +957,45 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               )}
 
               {consoleTab === 'result' && activeResultCase && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono">
-                  <div className="p-3 rounded-xl bg-[#0E0B1E] border border-[#251C4D]">
-                    <div className="text-[#94A3B8] mb-1">Input</div>
-                    <div className="text-white break-words">
-                      {activeResultCase.isHidden ? '[Hidden Boss Case]' : activeResultCase.input}
+                <div className="space-y-3 text-xs font-mono">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="p-3 rounded-xl bg-[#0E0B1E] border border-[#251C4D]">
+                      <div className="text-[#94A3B8] mb-1">Input</div>
+                      <div className="text-white break-words">
+                        {activeResultCase.isHidden ? '[Hidden Boss Case]' : activeResultCase.input}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl bg-[#0E0B1E] border border-[#251C4D]">
+                      <div className="text-[#94A3B8] mb-1">Your Output</div>
+                      <div
+                        className={
+                          activeResultCase.status === 'PASSED'
+                            ? 'text-[#34D399] font-semibold'
+                            : activeResultCase.status === 'PENDING' ||
+                              activeResultCase.status === 'RUNNING'
+                            ? 'text-[#94A3B8]'
+                            : 'text-[#F43F8E] font-semibold'
+                        }
+                      >
+                        {activeResultCase.actualOutput || 'Run or submit to inspect output'}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl bg-[#0E0B1E] border border-[#251C4D]">
+                      <div className="text-[#94A3B8] mb-1">Expected</div>
+                      <div className="text-[#34D399] font-semibold break-words">
+                        {activeResultCase.expectedOutput || '[Hidden]'}
+                      </div>
                     </div>
                   </div>
-                  <div className="p-3 rounded-xl bg-[#0E0B1E] border border-[#251C4D]">
-                    <div className="text-[#94A3B8] mb-1">Your Output</div>
-                    <div
-                      className={
-                        activeResultCase.status === 'PASSED'
-                          ? 'text-[#34D399] font-semibold'
-                          : activeResultCase.status === 'PENDING' || activeResultCase.status === 'RUNNING'
-                          ? 'text-[#94A3B8]'
-                          : 'text-[#F43F8E] font-semibold'
-                      }
-                    >
-                      {activeResultCase.actualOutput || 'Run or submit to inspect output'}
+
+                  {activeResultCase.stdout && (
+                    <div className="p-3 rounded-xl bg-[#0E0B1E] border border-[#22D3EE]/35">
+                      <div className="text-[#22D3EE] mb-1">Stdout</div>
+                      <pre className="text-[#E2E8F0] whitespace-pre-wrap break-words">
+                        {activeResultCase.stdout}
+                      </pre>
                     </div>
-                  </div>
-                  <div className="p-3 rounded-xl bg-[#0E0B1E] border border-[#251C4D]">
-                    <div className="text-[#94A3B8] mb-1">Expected</div>
-                    <div className="text-[#34D399] font-semibold break-words">
-                      {activeResultCase.expectedOutput || '[Hidden]'}
-                    </div>
-                  </div>
+                  )}
                 </div>
               )}
             </div>

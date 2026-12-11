@@ -10,7 +10,7 @@ import {
   Trophy,
   Zap,
 } from 'lucide-react';
-import { ScoreBreakdown, TestCaseResult, Verdict } from '../types';
+import { CodeDiagnostic, ScoreBreakdown, TestCaseResult, Verdict } from '../types';
 
 interface StickmanStageProps {
   verdict: Verdict;
@@ -18,10 +18,13 @@ interface StickmanStageProps {
   activeStep: number;
   lives: number;
   maxLives: number;
+  compilerName?: string;
+  diagnostics?: CodeDiagnostic[];
   compileError?: string;
   scoreBreakdown: ScoreBreakdown | null;
   lastFloatingEvent: { id: number; text: string; tone: 'good' | 'bad' } | null;
   shakeKey: number;
+  onJumpToLine?: (line: number) => void;
 }
 
 const VERDICT_META: Record<
@@ -83,10 +86,13 @@ export const StickmanStage: React.FC<StickmanStageProps> = ({
   results,
   lives,
   maxLives,
+  compilerName,
+  diagnostics = [],
   compileError,
   scoreBreakdown,
   lastFloatingEvent,
   shakeKey,
+  onJumpToLine,
 }) => {
   const totalCases = Math.max(1, results.length);
   const passedCount = results.filter((r) => r.status === 'PASSED').length;
@@ -626,18 +632,57 @@ export const StickmanStage: React.FC<StickmanStageProps> = ({
         </svg>
       </div>
 
-      {/* Compile Error Bar */}
-      {compileError && (
-        <div className="px-5 py-3 border-t border-[#F43F8E]/50 bg-[#4C0519]/60 font-mono text-xs text-[#FDA4AF]">
-          {compileError}
+      {/* LeetCode-Style Structured Line Error Bar */}
+      {(diagnostics.length > 0 || compileError) && (
+        <div className="px-5 py-3 border-t border-[#F43F8E]/50 bg-[#4C0519]/65 font-mono text-xs text-[#FECDD3] space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold text-[#FDA4AF]">
+              {diagnostics[0]?.errorType || 'Compile Error'}
+              {compilerName ? ` · ${compilerName}` : ''}
+            </span>
+            {diagnostics[0] && onJumpToLine && (
+              <button
+                type="button"
+                onClick={() => onJumpToLine(diagnostics[0].line)}
+                className="px-2.5 py-1 rounded bg-[#F43F8E] text-white text-[11px] font-bold hover:brightness-110"
+              >
+                Jump to Line {diagnostics[0].line}
+                {diagnostics[0].column ? `:${diagnostics[0].column}` : ''}
+              </button>
+            )}
+          </div>
+          {diagnostics.length > 0 ? (
+            <div className="space-y-1.5">
+              {diagnostics.slice(0, 2).map((d, idx) => (
+                <div key={idx} className="space-y-0.5">
+                  <div>
+                    <span className="text-[#FACC15] font-semibold">
+                      Line {d.line}
+                      {d.column ? `, Col ${d.column}` : ''}:
+                    </span>{' '}
+                    <span>{d.message}</span>
+                  </div>
+                  {d.codeLine !== undefined && (
+                    <pre className="text-[11px] bg-[#1A0510] border border-[#F43F8E]/30 rounded px-3 py-1.5 overflow-x-auto text-[#F8FAFC]">
+                      {`${String(d.line).padStart(3, ' ')} | ${d.codeLine}`}
+                      {d.caret ? `\n    | ${d.caret}` : ''}
+                    </pre>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div>{compileError}</div>
+          )}
         </div>
       )}
 
       {/* Failed Test Case Diagnostic Callout */}
-      {!compileError && failedIndex >= 0 && results[failedIndex]?.actualOutput && (
+      {diagnostics.length === 0 && !compileError && failedIndex >= 0 && results[failedIndex]?.actualOutput && (
         <div className="px-5 py-2.5 border-t border-[#F43F8E]/40 bg-[#4C0519]/40 font-mono text-xs text-[#FECDD3] flex flex-wrap items-center justify-between gap-2">
           <span>
-            Stopped at <strong>{results[failedIndex].label}</strong>: {results[failedIndex].actualOutput}
+            Stopped at <strong>{results[failedIndex].label}</strong>: Output{' '}
+            <span className="text-[#FDA4AF]">{results[failedIndex].actualOutput}</span>
           </span>
           {!results[failedIndex].isHidden && results[failedIndex].expectedOutput && (
             <span className="text-[#34D399]">

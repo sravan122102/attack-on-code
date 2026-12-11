@@ -32,6 +32,16 @@ export interface TestCase {
   weightMs: number;
 }
 
+export interface CodeDiagnostic {
+  severity: 'error' | 'warning';
+  line: number;
+  column?: number;
+  message: string;
+  codeLine?: string;
+  caret?: string;
+  errorType?: string;
+}
+
 export interface TestCaseResult {
   testCaseId: string;
   label: string;
@@ -41,6 +51,7 @@ export interface TestCaseResult {
   memoryKb?: number;
   actualOutput?: string;
   expectedOutput?: string;
+  stdout?: string;
   isHidden: boolean;
 }
 
