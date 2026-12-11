@@ -1,6 +1,6 @@
 {
-  "name": "BytePit",
-  "description": "An arcade-themed competitive programming platform with a stickman code judge, live high-score leaderboards, staff contest studio, and full microservices architecture blueprint.",
+  "name": "Attack on Code",
+  "description": "A colorful gamified competitive programming platform where students solve 150 function-oriented challenges, rescue their hanging stickman across test cases, and climb live leaderboards.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
