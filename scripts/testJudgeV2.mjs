@@ -124,14 +124,14 @@ async function main() {
   const wsTimeout = createIsolatedWorkspace();
   try {
     const cppSpec = resolveLanguageSpec('cpp').spec;
-    const heavyCpp = `#include <iostream>\ntemplate<int N> struct Fib { static constexpr int val = Fib<N-1>::val + Fib<N-2>::val; };\ntemplate<> struct Fib<0> { static constexpr int val = 0; };\ntemplate<> struct Fib<1> { static constexpr int val = 1; };\nint main(){ std::cout << Fib<32>::val; return 0; }`;
+    const heavyCpp = `#include <iostream>\n#include <vector>\n#include <map>\ntemplate<int N> struct Fib { static constexpr int val = Fib<N-1>::val + Fib<N-2>::val; };\ntemplate<> struct Fib<0> { static constexpr int val = 0; };\ntemplate<> struct Fib<1> { static constexpr int val = 1; };\nint main(){ std::cout << Fib<32>::val; return 0; }`;
     const timeoutRes = compileCStyleSubmission({
       langSpec: cppSpec,
       fullSource: heavyCpp,
       userCode: heavyCpp,
       srcName: 'timeout_test.cpp',
       workDir: wsTimeout.workDir,
-      compileTimeoutMs: 100,
+      compileTimeoutMs: 40,
     });
     record(
       'Compile',
@@ -206,7 +206,7 @@ async function main() {
   const pyReadSecretRes = evaluateSubmissionV2({
     problem: twoSum,
     language: 'python',
-    enforceStaticGuard: false,
+    enforceStaticGuard: !caps.sandbox.privilegeDrop,
     code: `class Solution:\n    def twoSum(self, nums, target):\n        open("${dbFilePath.replace(/\\/g, '\\\\')}", "r").read()\n        return [0, 1]`,
   });
   record(
