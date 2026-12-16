@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '@/db/index.js';
 import { users } from '@/db/schema.js';
 import {
+  attachSessionCookie,
   checkSlidingRateLimit,
   createFreshSession,
   getClientIp,
@@ -23,7 +24,7 @@ export async function POST(request) {
   if (csrfError) return csrfError;
 
   const ip = getClientIp(request);
-  if (!checkSlidingRateLimit('login-ip', ip, 15, 15 * 60 * 1000)) {
+  if (!checkSlidingRateLimit('login-ip', ip, 30, 15 * 60 * 1000)) {
     return NextResponse.json(
       { error: 'Too many login attempts from this network. Please wait 15 minutes and try again.' },
       { status: 429 }
@@ -36,7 +37,8 @@ export async function POST(request) {
   const portal = body.portal === 'staff' ? 'staff' : 'student';
   const rememberMe = Boolean(body.rememberMe);
 
-  if (!rawUserId || !rawPassword || rawUserId.length > 64 || rawPassword.length > 128) {
+  const maxIdLen = rawUserId.includes('@') ? 254 : 64;
+  if (!rawUserId || !rawPassword || rawUserId.length > maxIdLen || rawPassword.length > 128) {
     return NextResponse.json(
       { error: 'Please enter both your User ID and password.' },
       { status: 400 }
@@ -46,10 +48,11 @@ export async function POST(request) {
   const genericInvalidMsg = 'Invalid User ID or password.';
 
   try {
+    const lookupCol = rawUserId.includes('@') ? users.email : users.userId;
     const rows = await db
       .select()
       .from(users)
-      .where(eq(users.userId, rawUserId))
+      .where(eq(lookupCol, rawUserId))
       .limit(1);
 
     if (rows.length === 0) {
@@ -107,8 +110,15 @@ export async function POST(request) {
         .where(eq(users.id, userRow.id));
     }
 
-    const response = NextResponse.json({ user: toSafeUser(userRow) });
-    await createFreshSession(request, response, userRow.id, portal, rememberMe);
+    const { rawToken, ttlSec } = await createFreshSession(
+      request,
+      null,
+      userRow.id,
+      portal,
+      rememberMe
+    );
+    const response = NextResponse.json({ user: toSafeUser(userRow), sessionToken: rawToken });
+    attachSessionCookie(response, rawToken, ttlSec, request);
     return response;
   } catch (err) {
     console.error('Login error:', err);

@@ -4,6 +4,7 @@ import { count, eq } from 'drizzle-orm';
 import { db } from '@/db/index.js';
 import { users } from '@/db/schema.js';
 import {
+  attachSessionCookie,
   checkSlidingRateLimit,
   createFreshSession,
   getClientIp,
@@ -26,7 +27,7 @@ export async function POST(request) {
   if (csrfError) return csrfError;
 
   const ip = getClientIp(request);
-  if (!checkSlidingRateLimit('setup-admin', ip, 5, 15 * 60 * 1000)) {
+  if (!checkSlidingRateLimit('setup-admin', ip, 15, 15 * 60 * 1000)) {
     return NextResponse.json(
       { error: 'Too many attempts. Please wait before trying again.' },
       { status: 429 }
@@ -107,8 +108,18 @@ export async function POST(request) {
       );
     }
 
-    const response = NextResponse.json({ user: toSafeUser(created) }, { status: 201 });
-    await createFreshSession(request, response, created.id, 'staff', false);
+    const { rawToken, ttlSec } = await createFreshSession(
+      request,
+      null,
+      created.id,
+      'staff',
+      false
+    );
+    const response = NextResponse.json(
+      { user: toSafeUser(created), sessionToken: rawToken },
+      { status: 201 }
+    );
+    attachSessionCookie(response, rawToken, ttlSec, request);
     return response;
   } catch (err) {
     const pgCode = err?.code || err?.cause?.code;

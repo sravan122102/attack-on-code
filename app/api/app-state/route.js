@@ -1,13 +1,16 @@
 import { NextResponse } from 'next/server';
 import { desc, eq } from 'drizzle-orm';
 import { db } from '@/db/index.js';
-import { batches, contests, submissions, users } from '@/db/schema.js';
+import { batches, contests, gameRuns, submissions, users } from '@/db/schema.js';
 import { requireAuth } from '@/lib/server/authSecurity.js';
+import { getAllServerProblems } from '@/lib/server/problemsCatalogServer.js';
+import { stripProblemForClient } from '@/data/catalog/catalogFactory.js';
+import { getDailyQuestProblem, getUtcDateKey } from '@/lib/shared/gameDefinitions.js';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const VALID_LANGUAGES = new Set(['python', 'cpp', 'java', 'c']);
+const VALID_LANGUAGES = new Set(['python', 'cpp', 'cpp17', 'cpp20', 'cpp23', 'c', 'javascript', 'java']);
 
 export async function GET(request) {
   const auth = await requireAuth(request);
@@ -15,8 +18,13 @@ export async function GET(request) {
 
   try {
     const me = auth.user;
+    const allProblems = await getAllServerProblems();
+    const totalProblems = allProblems.length;
+    const problemMap = new Map(allProblems.map((p) => [p.id, p]));
+    const dailyQuest = getDailyQuestProblem(allProblems, getUtcDateKey());
+    const weeklyPool = allProblems.slice(0, 5).map((p) => p.id);
 
-    const [lbUsers, mySubs, dbContests, dbBatches] = await Promise.all([
+    const [lbUsers, mySubs, myRuns, dbContests, dbBatches] = await Promise.all([
       db
         .select({
           id: users.id,
@@ -32,6 +40,13 @@ export async function GET(request) {
           totalScore: users.totalScore,
           avgRuntimeMs: users.avgRuntimeMs,
           preferredLanguage: users.preferredLanguage,
+          comboStreak: users.comboStreak,
+          bestCombo: users.bestCombo,
+          survivalBest: users.survivalBest,
+          timeAttackBest: users.timeAttackBest,
+          bossesDefeated: users.bossesDefeated,
+          achievements: users.achievements,
+          currentStage: users.currentStage,
         })
         .from(users)
         .orderBy(desc(users.totalScore), desc(users.rating))
@@ -41,12 +56,27 @@ export async function GET(request) {
         .from(submissions)
         .where(eq(submissions.userDbId, me.id))
         .orderBy(desc(submissions.createdAt))
-        .limit(50),
+        .limit(60),
+      db
+        .select()
+        .from(gameRuns)
+        .where(eq(gameRuns.userDbId, me.id))
+        .orderBy(desc(gameRuns.createdAt))
+        .limit(35),
       db.select().from(contests).orderBy(desc(contests.createdAt)).limit(50),
       db.select().from(batches).orderBy(desc(batches.createdAt)).limit(50),
     ]);
 
+    const customProblemsClient = allProblems
+      .filter((p) => p.id.startsWith('custom-') || p.isCustom)
+      .map(stripProblemForClient);
+
     return NextResponse.json({
+      totalProblems,
+      dailyQuestProblemId: dailyQuest?.id || 'lc-1',
+      weeklyChallengeProblemIds: weeklyPool,
+      user: me,
+      customProblems: customProblemsClient,
       leaderboard: lbUsers.map((u) => ({
         userId: u.userId,
         handle: u.userId,
@@ -58,7 +88,7 @@ export async function GET(request) {
         streak: u.streak,
         solvedCount: Array.isArray(u.solvedIds) ? u.solvedIds.length : 0,
         solvedIds: Array.isArray(u.solvedIds) ? u.solvedIds : [],
-        totalProblems: 150,
+        totalProblems,
         totalScore: u.totalScore,
         avgRuntimeMs: u.avgRuntimeMs,
         bestComplexity: 'O(n)',
@@ -66,6 +96,13 @@ export async function GET(request) {
         primaryLanguage: VALID_LANGUAGES.has(u.preferredLanguage) ? u.preferredLanguage : 'python',
         rankDelta: 0,
         livesEarned: u.livesEarned,
+        comboStreak: Number(u.comboStreak) || 0,
+        bestCombo: Number(u.bestCombo) || 0,
+        survivalBest: Number(u.survivalBest) || 0,
+        timeAttackBest: Number(u.timeAttackBest) || 0,
+        bossesDefeated: Number(u.bossesDefeated) || 0,
+        achievementsCount: Array.isArray(u.achievements) ? u.achievements.length : 0,
+        currentStage: Number(u.currentStage) || 1,
         isCurrentUser: u.id === me.id,
       })),
       submissions: mySubs.map((s) => ({
@@ -80,12 +117,42 @@ export async function GET(request) {
         passedCount: s.passedCount,
         totalCount: s.totalCount,
         runtimeMs: s.runtimeMs,
-        memoryKb: 4200,
+        memoryKb: Number(s.memoryKb) || 0,
+        compileMs: Number(s.compileMs) || 0,
+        compilerVersion: s.compilerVersion || '',
+        judgeVersion: s.judgeVersion || '2.0.0',
+        partialScore: s.partialScore,
+        maxPartialScore: s.maxPartialScore,
         complexity: s.complexity,
         score: s.score,
-        submittedAt: s.createdAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        gameMode: s.gameMode || 'rescue',
+        xpEarned: Number(s.xpEarned) || 0,
+        stageNumber: Number(s.stageNumber) || 1,
+        comboMultiplier: Number(s.comboMultiplier) || 1,
+        submittedAt:
+          s.createdAt instanceof Date
+            ? s.createdAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            : String(s.createdAt || ''),
         code: s.code,
       })),
+      gameRuns: myRuns.map((r) => {
+        const p = problemMap.get(r.problemId);
+        return {
+          id: r.id,
+          mode: r.mode,
+          stageNumber: r.stageNumber,
+          problemId: r.problemId,
+          problemCode: p?.code || r.problemId,
+          problemTitle: p?.title || r.problemId,
+          verdict: r.verdict,
+          score: r.score,
+          xpEarned: r.xpEarned,
+          comboPeak: r.comboPeak,
+          survivalWave: r.survivalWave,
+          durationSec: r.durationSec,
+          createdAt: r.createdAt instanceof Date ? r.createdAt.toISOString() : String(r.createdAt || ''),
+        };
+      }),
       contests: dbContests.map((c) => ({
         id: c.id,
         title: c.title,

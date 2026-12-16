@@ -1,7 +1,17 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Flame, KeyRound, LogOut, Monitor, Shield, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import {
+  Flame,
+  KeyRound,
+  LogOut,
+  Monitor,
+  PauseCircle,
+  Shield,
+  Sparkles,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import {
   getRatingTier,
   INITIAL_BATCHES,
@@ -10,7 +20,12 @@ import {
   INITIAL_PROBLEMS,
 } from '@/data/platformData.js';
 import { soundEngine } from '@/lib/client/soundEngine.js';
-import { apiRequest } from '@/lib/client/apiClient.js';
+import {
+  apiRequest,
+  clearClientSessionToken,
+  saveUserPreferences,
+} from '@/lib/client/apiClient.js';
+import { ACHIEVEMENTS, getStageMeta } from '@/lib/shared/gameDefinitions.js';
 import { LoginGate, mapAuthUserToProfile } from './LoginGate.jsx';
 import { AccountSecurityModal } from './AccountSecurityModal.jsx';
 import { ProblemsListView } from './ProblemsListView.jsx';
@@ -48,25 +63,41 @@ export default function AttackOnCodeApp({
       ? 'staff'
       : 'problems'
   );
-  const [problems] = useState(INITIAL_PROBLEMS);
+  const [customProblems, setCustomProblems] = useState([]);
   const [selectedProblemId, setSelectedProblemId] = useState('lc-1');
+  const [dailyQuestProblemId, setDailyQuestProblemId] = useState('lc-1');
   const [dbBatches, setDbBatches] = useState([]);
   const [dbContests, setDbContests] = useState([]);
   const [activeContestId, setActiveContestId] = useState(INITIAL_CONTESTS[0].id);
 
   const [submissions, setSubmissions] = useState([]);
+  const [gameRuns, setGameRuns] = useState([]);
   const [dbLeaderboard, setDbLeaderboard] = useState([]);
   const [replaySubmission, setReplaySubmission] = useState(null);
   const [lastBroadcastNote, setLastBroadcastNote] = useState(null);
+  const [lastRewardNotice, setLastRewardNotice] = useState(null);
+  const [activeGameMode, setActiveGameMode] = useState('rescue');
 
   const [soundOn, setSoundOn] = useState(true);
   const [crtEnabled, setCrtEnabled] = useState(false);
+
+  const problems = useMemo(() => {
+    const map = new Map();
+    for (const p of INITIAL_PROBLEMS) map.set(p.id, p);
+    for (const cp of customProblems) map.set(cp.id, cp);
+    return Array.from(map.values());
+  }, [customProblems]);
+
+  const reducedMotion = Boolean(userProfile?.reducedMotion);
+  const activeStage = useMemo(
+    () => getStageMeta(userProfile?.currentStage || 1),
+    [userProfile?.currentStage]
+  );
 
   useEffect(() => {
     soundEngine.setEnabled(soundOn);
   }, [soundOn]);
 
-  // Read password reset token safely on the client only
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const token = params.get('resetToken');
@@ -81,14 +112,21 @@ export default function AttackOnCodeApp({
       const data = await apiRequest('/api/app-state');
       setDbLeaderboard(data.leaderboard || []);
       setSubmissions(data.submissions || []);
+      setGameRuns(data.gameRuns || []);
       setDbContests(data.contests || []);
       setDbBatches(data.batches || []);
+      setCustomProblems(data.customProblems || []);
+      if (data.dailyQuestProblemId) {
+        setDailyQuestProblemId(data.dailyQuestProblemId);
+      }
+      if (data.user) {
+        setUserProfile(mapAuthUserToProfile(data.user));
+      }
     } catch (err) {
       console.error('Failed to load arena state:', err);
     }
   }, []);
 
-  // Load app state on mount when already authenticated from SSR, or sync session status
   useEffect(() => {
     let active = true;
     (async () => {
@@ -163,12 +201,14 @@ export default function AttackOnCodeApp({
     [mergedLeaderboard]
   );
 
-  const solvedIds = currentUserStats?.solvedIds || [];
+  const solvedIds = userProfile?.solvedIds || currentUserStats?.solvedIds || [];
 
   const handleAuthenticated = async (authUser) => {
     const prof = mapAuthUserToProfile(authUser);
     setUserProfile(prof);
-    setAdminSetupAvailable(false);
+    if (prof.role === 'admin') {
+      setAdminSetupAvailable(false);
+    }
     soundEngine.playJoinContest();
     if (prof.role === 'organizer' || prof.role === 'admin') {
       setActiveView('staff');
@@ -185,49 +225,113 @@ export default function AttackOnCodeApp({
     } catch {
       // ignore network errors on logout
     }
+    clearClientSessionToken();
     setUserProfile(null);
     setSubmissions([]);
+    setGameRuns([]);
+    setCustomProblems([]);
     setDbLeaderboard([]);
     setDbContests([]);
     setDbBatches([]);
+    setLastRewardNotice(null);
     setSecurityModalOpen(false);
     setActiveView('problems');
+    try {
+      const me = await apiRequest('/api/auth/me');
+      setAdminSetupAvailable(Boolean(me.adminSetupAvailable));
+      setBootstrapSecretRequired(Boolean(me.bootstrapSecretRequired));
+    } catch {
+      // ignore
+    }
   };
 
   const handleAttackProblem = (problemId) => {
     setSelectedProblemId(problemId);
+    setLastRewardNotice(null);
     setActiveView('arena');
   };
 
-  const handleSubmissionComplete = async (record, breakdown) => {
-    if (!userProfile) return;
+  const handleToggleBookmark = async (problemId) => {
+    try {
+      const res = await saveUserPreferences({ toggleBookmarkProblemId: problemId });
+      if (res.user) {
+        setUserProfile(mapAuthUserToProfile(res.user));
+      }
+    } catch (err) {
+      console.error('Failed to update bookmark:', err);
+    }
+  };
+
+  const handleSelectStage = async (stageNumber) => {
+    try {
+      const res = await saveUserPreferences({ currentStage: stageNumber });
+      if (res.user) {
+        setUserProfile(mapAuthUserToProfile(res.user));
+      }
+    } catch (err) {
+      console.error('Failed to equip stage:', err);
+    }
+  };
+
+  const handleToggleReducedMotion = async () => {
+    const next = !reducedMotion;
+    soundEngine.playClick();
+    setUserProfile((prev) => (prev ? { ...prev, reducedMotion: next } : prev));
+    try {
+      const res = await saveUserPreferences({ reducedMotion: next });
+      if (res.user) {
+        setUserProfile(mapAuthUserToProfile(res.user));
+      }
+    } catch (err) {
+      console.error('Failed to update reduced motion:', err);
+    }
+  };
+
+  const handleSubmissionComplete = async (record, _breakdown, meta = {}) => {
+    if (!userProfile || (!meta?.receiptNonce && !meta?.jobId)) return;
 
     try {
-      await apiRequest('/api/submissions', {
+      const res = await apiRequest('/api/submissions', {
         method: 'POST',
         body: {
           contestId: activeContest.id,
           problemId: record.problemId,
-          problemCode: record.problemCode,
-          problemTitle: record.problemTitle,
           language: record.language,
-          verdict: record.verdict,
-          passedCount: record.passedCount,
-          totalCount: record.totalCount,
-          runtimeMs: record.runtimeMs,
-          complexity: record.complexity,
-          score: record.score,
-          xpEarned: breakdown.xpEarned,
-          ratingDelta: breakdown.ratingDelta,
           code: record.code || '# empty',
+          jobId: meta.jobId || undefined,
+          receiptNonce: meta.receiptNonce || undefined,
+          gameMode: meta.gameMode || activeGameMode,
+          elapsedSec: meta.elapsedSec || 0,
+          survivalWave: meta.survivalWave || 0,
+          bossCleared: Boolean(meta.bossCleared),
         },
       });
-      if (record.verdict === 'ACCEPTED' && breakdown.totalScore > 0) {
+
+      if (res.user) {
+        setUserProfile(mapAuthUserToProfile(res.user));
+      }
+
+      const badges = (res.newlyUnlockedAchievements || []).map(
+        (id) => ACHIEVEMENTS.find((a) => a.id === id)?.title || id
+      );
+      const stages = (res.newlyUnlockedStages || []).map(
+        (s) => `Stage ${s}: ${getStageMeta(s).name}`
+      );
+
+      if (badges.length > 0 || stages.length > 0) {
+        const parts = [];
+        if (badges.length > 0) parts.push(`Unlocked Badge: ${badges.join(', ')}`);
+        if (stages.length > 0) parts.push(`Unlocked Arena: ${stages.join(', ')}`);
+        setLastRewardNotice(parts.join(' · '));
+      }
+
+      if (record.verdict === 'ACCEPTED' && res.scoreBreakdown?.totalScore > 0) {
         soundEngine.playRankUp();
         setLastBroadcastNote(
-          `@${userProfile.handle} slew ${record.problemCode} (${record.problemTitle}) for +${breakdown.totalScore} PTS & +${breakdown.xpEarned} XP!`
+          `@${userProfile.handle} cleared ${record.problemCode} (${record.problemTitle}) in ${res.gameMode} for +${res.scoreBreakdown.totalScore} PTS & +${res.scoreBreakdown.xpEarned} XP!`
         );
       }
+
       await loadAppState();
     } catch (err) {
       console.error('Failed to persist submission:', err);
@@ -293,11 +397,16 @@ export default function AttackOnCodeApp({
     );
   }
 
-  const rating = currentUserStats?.rating ?? 1200;
+  const rating = userProfile.rating ?? currentUserStats?.rating ?? 1200;
+  const xp = userProfile.xp ?? currentUserStats?.xp ?? 0;
+  const streak = userProfile.streak ?? currentUserStats?.streak ?? 1;
   const tier = getRatingTier(rating);
 
   return (
-    <div className="min-h-screen bg-[#0E0B1E] text-[#F8FAFC] flex flex-col">
+    <div
+      data-reduced-motion={reducedMotion ? 'true' : 'false'}
+      className="min-h-screen bg-[#0E0B1E] text-[#F8FAFC] flex flex-col"
+    >
       {crtEnabled && <div className="crt-overlay" aria-hidden="true" />}
 
       {securityModalOpen && (
@@ -420,16 +529,30 @@ export default function AttackOnCodeApp({
           <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
             <span className="text-[#FACC15] inline-flex items-center gap-1">
               <Sparkles className="w-3.5 h-3.5" />
-              {currentUserStats?.xp ?? 0} XP
+              {xp.toLocaleString()} XP
             </span>
             <span className="text-[#F43F8E] inline-flex items-center gap-1">
               <Flame className="w-3.5 h-3.5" />
-              {currentUserStats?.streak ?? 1}d streak
+              {userProfile.comboStreak || 0}x combo · {streak}d
             </span>
-            <span className="text-[#34D399]">{solvedIds.length}/150 Solved</span>
+            <span className="text-[#22D3EE]">
+              Stage {activeStage.stage} · {activeStage.name}
+            </span>
+            <span className="text-[#34D399]">
+              {solvedIds.length}/{problems.length} Solved
+            </span>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-4">
+            <button
+              type="button"
+              onClick={handleToggleReducedMotion}
+              className="inline-flex items-center gap-1.5 text-xs font-mono text-[#C4B5FD] hover:text-white"
+            >
+              <PauseCircle className={`w-3.5 h-3.5 ${reducedMotion ? 'text-[#34D399]' : 'text-[#64748B]'}`} />
+              <span>{reducedMotion ? 'Reduced Motion' : 'Full Motion'}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -469,8 +592,14 @@ export default function AttackOnCodeApp({
           <ProblemsListView
             problems={problems}
             solvedIds={solvedIds}
+            bookmarkedIds={userProfile.bookmarkedIds || []}
             userProfile={userProfile}
             userStats={currentUserStats}
+            dailyQuestProblemId={dailyQuestProblemId}
+            activeMode={activeGameMode}
+            onSelectMode={setActiveGameMode}
+            onSelectStage={handleSelectStage}
+            onToggleBookmark={handleToggleBookmark}
             onAttackProblem={handleAttackProblem}
           />
         )}
@@ -488,6 +617,15 @@ export default function AttackOnCodeApp({
             replaySubmission={replaySubmission}
             onClearReplay={() => setReplaySubmission(null)}
             onSubmissionComplete={handleSubmissionComplete}
+            userProfile={userProfile}
+            activeStage={activeStage}
+            gameMode={activeGameMode}
+            onChangeGameMode={setActiveGameMode}
+            dailyQuestProblemId={dailyQuestProblemId}
+            onToggleBookmark={handleToggleBookmark}
+            reducedMotion={reducedMotion}
+            lastRewardNotice={lastRewardNotice}
+            onClearRewardNotice={() => setLastRewardNotice(null)}
           />
         )}
 
@@ -507,6 +645,8 @@ export default function AttackOnCodeApp({
             activeContestId={activeContest.id}
             submissions={submissions}
             leaderboard={mergedLeaderboard}
+            problems={problems}
+            gameRuns={gameRuns}
             onEnterContest={(cid) => {
               const target = allContests.find((c) => c.id === cid);
               setActiveContestId(cid);
@@ -537,6 +677,7 @@ export default function AttackOnCodeApp({
               if (target?.problemIds[0]) setSelectedProblemId(target.problemIds[0]);
               setActiveView('arena');
             }}
+            onProblemsChanged={loadAppState}
           />
         )}
       </main>
@@ -545,7 +686,7 @@ export default function AttackOnCodeApp({
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-2 text-xs text-[#7C6FAD]">
           <span className="font-arcade text-[11px] text-[#A78BFA]">ATTACK ON CODE</span>
           <span className="font-mono">
-            150 Function Challenges · Python · C++ · Java · C
+            {problems.length} Challenges · Judge V2.0 · Python 3 · C++17/20/23 · C17 · JavaScript
           </span>
         </div>
       </footer>

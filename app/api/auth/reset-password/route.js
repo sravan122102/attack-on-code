@@ -95,7 +95,7 @@ export async function POST(request) {
       message:
         'Your password has been reset. You can now sign in with your User ID and new password.',
     });
-    clearSessionCookie(response);
+    clearSessionCookie(response, request);
     return response;
   } catch (err) {
     console.error('Reset password error:', err);

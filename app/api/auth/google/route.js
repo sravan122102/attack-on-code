@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '@/db/index.js';
 import { users } from '@/db/schema.js';
 import {
+  attachSessionCookie,
   checkSlidingRateLimit,
   createFreshSession,
   getClientIp,
@@ -92,8 +93,15 @@ export async function POST(request) {
         );
       }
 
-      const response = NextResponse.json({ user: toSafeUser(userRow) });
-      await createFreshSession(request, response, userRow.id, portal, rememberMe);
+      const { rawToken, ttlSec } = await createFreshSession(
+        request,
+        null,
+        userRow.id,
+        portal,
+        rememberMe
+      );
+      const response = NextResponse.json({ user: toSafeUser(userRow), sessionToken: rawToken });
+      attachSessionCookie(response, rawToken, ttlSec, request);
       return response;
     }
 
@@ -140,8 +148,18 @@ export async function POST(request) {
       .returning();
 
     const created = inserted[0];
-    const response = NextResponse.json({ user: toSafeUser(created) }, { status: 201 });
-    await createFreshSession(request, response, created.id, 'student', rememberMe);
+    const { rawToken, ttlSec } = await createFreshSession(
+      request,
+      null,
+      created.id,
+      'student',
+      rememberMe
+    );
+    const response = NextResponse.json(
+      { user: toSafeUser(created), sessionToken: rawToken },
+      { status: 201 }
+    );
+    attachSessionCookie(response, rawToken, ttlSec, request);
     return response;
   } catch (err) {
     console.error('Google sign-in handler failed:', err);

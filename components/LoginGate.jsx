@@ -94,7 +94,7 @@ export function LoginGate({
     setNotice(null);
 
     if (!loginUserId.trim() || !loginPassword) {
-      setError('Please enter both your User ID and password.');
+      setError('Please enter both your User ID (or email) and password.');
       return;
     }
 
@@ -134,7 +134,19 @@ export function LoginGate({
       onAuthenticated(res.user);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google Sign-In was cancelled.';
-      setError(msg.includes('popup-closed-by-user') ? 'Google Sign-In popup was closed.' : msg);
+      if (msg.includes('popup-closed-by-user')) {
+        setError('Google Sign-In popup was closed.');
+      } else if (msg.includes('unauthorized-domain')) {
+        setError(
+          'Google Sign-In popup is not authorized on this preview domain. Please sign in or register with User ID & password below.'
+        );
+      } else if (msg.includes('popup-blocked')) {
+        setError(
+          'Browser blocked the Google Sign-In popup. Please allow popups or sign in with User ID & password.'
+        );
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -288,7 +300,7 @@ export function LoginGate({
           <div className="absolute inset-0 bg-gradient-to-t from-[#0E0B1E] via-[#0E0B1E]/70 to-transparent" />
           <div className="absolute inset-0 p-6 sm:p-8 flex flex-col justify-end space-y-4">
             <div className="font-arcade text-[11px] text-[#FACC15] tracking-widest">
-              SEASON 2026 · 150 CODING BOSSES
+              SEASON 2026 · 330+ CODING BOSSES
             </div>
             <h1 className="font-arcade text-2xl text-white leading-snug">ATTACK ON CODE</h1>
             <p className="text-xs sm:text-sm text-[#E2E8F0] leading-relaxed">
@@ -351,18 +363,18 @@ export function LoginGate({
           )}
 
           {error && (
-            <div className="p-3 rounded-xl bg-[#4C0519]/75 border border-[#F43F8E]/60 text-xs text-[#FECDD3]">
+            <div role="alert" className="p-3 rounded-xl bg-[#4C0519]/75 border border-[#F43F8E]/60 text-xs text-[#FECDD3]">
               {error}
             </div>
           )}
           {notice && (
-            <div className="p-3 rounded-xl bg-[#064E3B]/65 border border-[#34D399]/60 text-xs text-[#A7F3D0]">
+            <div role="status" className="p-3 rounded-xl bg-[#064E3B]/65 border border-[#34D399]/60 text-xs text-[#A7F3D0]">
               {notice}
             </div>
           )}
 
           {screen === 'login' && (
-            <form onSubmit={handleLogin} className="space-y-4">
+            <form onSubmit={handleLogin} noValidate className="space-y-4">
               <div>
                 <div className="inline-flex items-center gap-1.5 text-[11px] font-mono text-[#22D3EE]">
                   <Swords className="w-3.5 h-3.5 text-[#F43F8E]" />
@@ -382,14 +394,14 @@ export function LoginGate({
 
               <div>
                 <label htmlFor="login-userid" className="block text-xs font-semibold text-[#E9D5FF] mb-1">
-                  User ID
+                  User ID or Email
                 </label>
                 <input
                   id="login-userid"
                   type="text"
                   value={loginUserId}
                   onChange={(e) => setLoginUserId(e.target.value)}
-                  placeholder={portal === 'student' ? 'e.g. arjun_dev' : 'e.g. prof_sharma'}
+                  placeholder={portal === 'student' ? 'e.g. arjun_dev or you@university.edu' : 'e.g. prof_sharma'}
                   autoComplete="username"
                   required
                   className="w-full px-3.5 py-2.5 rounded-xl bg-[#0E0B1E] border border-[#322764] text-sm font-mono text-white placeholder-[#64748B] focus:outline-none focus:border-[#22D3EE]"
@@ -519,7 +531,7 @@ export function LoginGate({
           )}
 
           {(screen === 'register' || screen === 'setup-admin') && (
-            <form onSubmit={handleRegister} className="space-y-3.5">
+            <form onSubmit={handleRegister} noValidate className="space-y-3.5">
               <div className="flex items-center justify-between">
                 <div>
                   <div className="inline-flex items-center gap-1.5 text-[11px] font-mono text-[#FACC15]">
@@ -574,6 +586,9 @@ export function LoginGate({
                     required
                     className="w-full px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-sm font-mono text-white focus:outline-none focus:border-[#22D3EE]"
                   />
+                  <p className="text-[10px] text-[#94A3B8] mt-1">
+                    3–32 chars: letters, numbers, _ or -
+                  </p>
                 </div>
               </div>
 
@@ -633,7 +648,7 @@ export function LoginGate({
                       type={showRegPass ? 'text' : 'password'}
                       value={regPassword}
                       onChange={(e) => setRegPassword(e.target.value)}
-                      placeholder="10+ chars, mixed"
+                      placeholder="8+ chars, letters & numbers"
                       autoComplete="new-password"
                       required
                       className="w-full pl-3 pr-9 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-sm text-white focus:outline-none focus:border-[#22D3EE]"
@@ -693,7 +708,7 @@ export function LoginGate({
           )}
 
           {screen === 'forgot' && (
-            <form onSubmit={handleForgotPassword} className="space-y-4">
+            <form onSubmit={handleForgotPassword} noValidate className="space-y-4">
               <button
                 type="button"
                 onClick={() => switchScreen('login')}
@@ -748,7 +763,7 @@ export function LoginGate({
           )}
 
           {screen === 'reset' && (
-            <form onSubmit={handleResetPassword} className="space-y-4">
+            <form onSubmit={handleResetPassword} noValidate className="space-y-4">
               <button
                 type="button"
                 onClick={() => {
@@ -855,6 +870,31 @@ export function mapAuthUserToProfile(u) {
     handle: u.userId,
     role: u.role,
     batchName: u.batchName,
-    preferredLanguage: u.preferredLanguage,
+    preferredLanguage: u.preferredLanguage || 'python',
+    rating: Number(u.rating) || 1200,
+    xp: Number(u.xp) || 0,
+    streak: Number(u.streak) || 1,
+    solvedIds: Array.isArray(u.solvedIds) ? u.solvedIds : [],
+    livesEarned: Number(u.livesEarned) || 0,
+    totalScore: Number(u.totalScore) || 0,
+    avgRuntimeMs: Number(u.avgRuntimeMs) || 0,
+    currentStage: Number(u.currentStage) || 1,
+    unlockedStages:
+      Array.isArray(u.unlockedStages) && u.unlockedStages.length > 0 ? u.unlockedStages : [1],
+    comboStreak: Number(u.comboStreak) || 0,
+    bestCombo: Number(u.bestCombo) || 0,
+    survivalBest: Number(u.survivalBest) || 0,
+    timeAttackBest: Number(u.timeAttackBest) || 0,
+    bossesDefeated: Number(u.bossesDefeated) || 0,
+    achievements: Array.isArray(u.achievements) ? u.achievements : [],
+    dailyQuestDate: u.dailyQuestDate || '',
+    dailyMissions: u.dailyMissions || {},
+    weeklyChallenge: u.weeklyChallenge || {},
+    bookmarkedIds: Array.isArray(u.bookmarkedIds) ? u.bookmarkedIds : [],
+    topicProgress: u.topicProgress || {},
+    dailyActivity: u.dailyActivity || {},
+    personalBests: u.personalBests || {},
+    reducedMotion: Boolean(u.reducedMotion),
+    lastActiveDate: u.lastActiveDate || '',
   };
 }

@@ -3,6 +3,7 @@ import { and, eq, ne } from 'drizzle-orm';
 import { db } from '@/db/index.js';
 import { sessions, users } from '@/db/schema.js';
 import {
+  attachSessionCookie,
   createFreshSession,
   hashPassword,
   parseJsonBody,
@@ -68,11 +69,13 @@ export async function POST(request) {
     }
 
     const portal = auth.user.role === 'student' ? 'student' : 'staff';
+    const { rawToken, ttlSec } = await createFreshSession(request, null, userIdDb, portal, false);
     const response = NextResponse.json({
       ok: true,
       message: 'Password updated successfully. Other sessions have been signed out.',
+      sessionToken: rawToken,
     });
-    await createFreshSession(request, response, userIdDb, portal, false);
+    attachSessionCookie(response, rawToken, ttlSec, request);
     return response;
   } catch (err) {
     console.error('Change password error:', err);

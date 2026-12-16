@@ -6,3 +6,4 @@ coverage/
 *.log
 .env*
 !.env.example
+.aoc-local-db.json*

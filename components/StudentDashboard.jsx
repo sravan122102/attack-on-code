@@ -1,7 +1,19 @@
 'use client';
 
-import React, { useState } from 'react';
-import { ArrowRight, KeyRound, RotateCcw, Swords, Trophy } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  Award,
+  Crown,
+  Flame,
+  KeyRound,
+  RotateCcw,
+  Swords,
+  Timer,
+  Trophy,
+  Zap,
+} from 'lucide-react';
+import { ALL_DSA_SUBJECTS } from '@/data/top150Catalog.js';
 import { getRatingTier } from '@/data/platformData.js';
 import { soundEngine } from '@/lib/client/soundEngine.js';
 
@@ -11,6 +23,8 @@ export function StudentDashboard({
   activeContestId,
   submissions,
   leaderboard,
+  problems = [],
+  gameRuns = [],
   onEnterContest,
   onReplaySubmission,
   onJoinByCodeOrLink,
@@ -21,8 +35,29 @@ export function StudentDashboard({
   const ranked = [...leaderboard].sort((a, b) => b.totalScore - a.totalScore);
   const myIndex = ranked.findIndex((r) => r.isCurrentUser);
   const myEntry = ranked[myIndex];
-  const rating = myEntry?.rating ?? 1200;
+  const rating = userProfile?.rating ?? myEntry?.rating ?? 1200;
   const tier = getRatingTier(rating);
+  const solvedIds = useMemo(
+    () => new Set(userProfile?.solvedIds || myEntry?.solvedIds || []),
+    [userProfile?.solvedIds, myEntry?.solvedIds]
+  );
+
+  const personalBests = userProfile?.personalBests || {};
+
+  const topicBreakdown = useMemo(() => {
+    return ALL_DSA_SUBJECTS.map((topic) => {
+      const topicProblems = problems.filter(
+        (p) => p.subject === topic || (Array.isArray(p.topics) && p.topics.includes(topic))
+      );
+      const solvedCount = topicProblems.filter((p) => solvedIds.has(p.id)).length;
+      return {
+        topic,
+        solved: solvedCount,
+        total: topicProblems.length,
+        pct: topicProblems.length > 0 ? Math.round((solvedCount / topicProblems.length) * 100) : 0,
+      };
+    });
+  }, [problems, solvedIds]);
 
   const handleJoinSubmit = (e) => {
     e.preventDefault();
@@ -49,8 +84,8 @@ export function StudentDashboard({
             Live Contests & Battle Log
           </h1>
           <p className="text-sm text-[#C4B5FD] max-w-xl">
-            Join an active contest with your squad invite code or link, or jump straight into a
-            featured arena match.
+            Join an active contest with your squad invite code or link, track personal records, and
+            inspect your topic mastery across {problems.length} DSA challenges.
           </p>
         </div>
 
@@ -87,6 +122,59 @@ export function StudentDashboard({
         </div>
       )}
 
+      {/* Personal Bests Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className="rounded-xl border border-[#2E235C] bg-[#161130] p-4">
+          <div className="text-[11px] font-mono text-[#94A3B8] flex items-center gap-1">
+            <Zap className="w-3.5 h-3.5 text-[#34D399]" /> Fastest Clear
+          </div>
+          <div className="font-arcade text-base text-[#34D399] mt-1 tabular-nums">
+            {personalBests.fastestRuntimeMs ? `${personalBests.fastestRuntimeMs}ms` : '—'}
+          </div>
+        </div>
+        <div className="rounded-xl border border-[#2E235C] bg-[#161130] p-4">
+          <div className="text-[11px] font-mono text-[#94A3B8] flex items-center gap-1">
+            <Trophy className="w-3.5 h-3.5 text-[#FACC15]" /> Best Score
+          </div>
+          <div className="font-arcade text-base text-[#FACC15] mt-1 tabular-nums">
+            {personalBests.highestSingleScore || 0}
+          </div>
+        </div>
+        <div className="rounded-xl border border-[#2E235C] bg-[#161130] p-4">
+          <div className="text-[11px] font-mono text-[#94A3B8] flex items-center gap-1">
+            <Flame className="w-3.5 h-3.5 text-[#F43F8E]" /> Peak Combo
+          </div>
+          <div className="font-arcade text-base text-[#F43F8E] mt-1 tabular-nums">
+            {userProfile?.bestCombo || 0}x
+          </div>
+        </div>
+        <div className="rounded-xl border border-[#2E235C] bg-[#161130] p-4">
+          <div className="text-[11px] font-mono text-[#94A3B8] flex items-center gap-1">
+            <Swords className="w-3.5 h-3.5 text-[#22D3EE]" /> Survival Wave
+          </div>
+          <div className="font-arcade text-base text-[#22D3EE] mt-1 tabular-nums">
+            Wave {userProfile?.survivalBest || 0}
+          </div>
+        </div>
+        <div className="rounded-xl border border-[#2E235C] bg-[#161130] p-4">
+          <div className="text-[11px] font-mono text-[#94A3B8] flex items-center gap-1">
+            <Timer className="w-3.5 h-3.5 text-[#C084FC]" /> Time Attack
+          </div>
+          <div className="font-arcade text-base text-[#C084FC] mt-1 tabular-nums">
+            {userProfile?.timeAttackBest ? `${userProfile.timeAttackBest}s` : '—'}
+          </div>
+        </div>
+        <div className="rounded-xl border border-[#2E235C] bg-[#161130] p-4">
+          <div className="text-[11px] font-mono text-[#94A3B8] flex items-center gap-1">
+            <Crown className="w-3.5 h-3.5 text-[#FACC15]" /> Bosses Slain
+          </div>
+          <div className="font-arcade text-base text-white mt-1 tabular-nums">
+            {userProfile?.bossesDefeated || 0}
+          </div>
+        </div>
+      </div>
+
+      {/* Live Contests */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {contests.map((c) => {
           const isActive = c.id === activeContestId;
@@ -147,6 +235,93 @@ export function StudentDashboard({
         })}
       </div>
 
+      {/* 24-Topic DSA Mastery Grid */}
+      {problems.length > 0 && (
+        <div className="rounded-2xl border border-[#2E235C] bg-[#161130] overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[#2E235C] bg-[#1B143B] flex items-center justify-between">
+            <h2 className="text-sm font-bold text-white flex items-center gap-2">
+              <Award className="w-4 h-4 text-[#22D3EE]" />
+              <span>24-Topic DSA Mastery</span>
+            </h2>
+            <span className="text-xs font-mono text-[#A5F3FC] tabular-nums">
+              {solvedIds.size}/{problems.length} Total Solved
+            </span>
+          </div>
+          <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {topicBreakdown.map((item) => (
+              <div
+                key={item.topic}
+                className="p-3 rounded-xl bg-[#0E0B1E] border border-[#251C4D] space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-[#E2E8F0] font-medium truncate">{item.topic}</span>
+                  <span className="font-mono text-[#22D3EE] tabular-nums shrink-0">
+                    {item.solved}/{item.total}
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full bg-[#161130] overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-[#34D399] to-[#22D3EE]"
+                    style={{ width: `${item.pct}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Game Runs History */}
+      <div className="rounded-2xl border border-[#2E235C] bg-[#161130] overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#2E235C] bg-[#1B143B] flex items-center justify-between">
+          <h2 className="text-sm font-bold text-white">Game Mode Progression Runs</h2>
+          <span className="text-xs font-mono text-[#A5F3FC] tabular-nums">
+            {gameRuns.length} verified runs
+          </span>
+        </div>
+
+        {gameRuns.length === 0 ? (
+          <div className="p-6 text-center text-xs text-[#94A3B8]">
+            Complete a run in Rescue, Survival, Time Attack, Boss Rush, or Daily Quest mode to record game history.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#2E235C] bg-[#120D28] text-xs font-mono text-[#A78BFA]">
+                  <th className="py-2.5 px-4 font-medium">Mode</th>
+                  <th className="py-2.5 px-4 font-medium">Stage</th>
+                  <th className="py-2.5 px-4 font-medium">Problem</th>
+                  <th className="py-2.5 px-4 font-medium">Verdict</th>
+                  <th className="py-2.5 px-4 font-medium text-right">Peak Combo</th>
+                  <th className="py-2.5 px-4 font-medium text-right">XP</th>
+                  <th className="py-2.5 px-4 font-medium text-right">Score</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#251C4D] text-xs font-mono">
+                {gameRuns.slice(0, 20).map((run) => (
+                  <tr key={run.id} className="hover:bg-[#1F1744]">
+                    <td className="py-2.5 px-4 text-[#22D3EE] uppercase">{run.mode.replace('_', ' ')}</td>
+                    <td className="py-2.5 px-4 text-[#C4B5FD] tabular-nums">Stage {run.stageNumber}</td>
+                    <td className="py-2.5 px-4 text-white font-sans font-medium">
+                      <span className="font-mono text-[#A78BFA] mr-1.5">{run.problemCode}</span>
+                      {run.problemTitle}
+                    </td>
+                    <td className={`py-2.5 px-4 font-bold ${run.verdict === 'ACCEPTED' ? 'text-[#34D399]' : 'text-[#F43F8E]'}`}>
+                      {run.verdict.replace(/_/g, ' ')}
+                    </td>
+                    <td className="py-2.5 px-4 text-right text-[#F43F8E] tabular-nums">{run.comboPeak}x</td>
+                    <td className="py-2.5 px-4 text-right text-[#34D399] tabular-nums">+{run.xpEarned} XP</td>
+                    <td className="py-2.5 px-4 text-right text-[#FACC15] font-bold tabular-nums">+{run.score}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Submission History */}
       <div className="rounded-2xl border border-[#2E235C] bg-[#161130] overflow-hidden">
         <div className="px-5 py-3.5 border-b border-[#2E235C] bg-[#1B143B] flex items-center justify-between">
           <h2 className="text-sm font-bold text-white">Your Personal Submission History</h2>

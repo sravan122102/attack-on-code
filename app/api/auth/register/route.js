@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '@/db/index.js';
 import { users } from '@/db/schema.js';
 import {
+  attachSessionCookie,
   checkSlidingRateLimit,
   createFreshSession,
   getClientIp,
@@ -22,14 +23,6 @@ export const dynamic = 'force-dynamic';
 export async function POST(request) {
   const csrfError = verifyCsrf(request);
   if (csrfError) return csrfError;
-
-  const ip = getClientIp(request);
-  if (!checkSlidingRateLimit('register', ip, 10, 15 * 60 * 1000)) {
-    return NextResponse.json(
-      { error: 'Too many registration attempts. Please try again later.' },
-      { status: 429 }
-    );
-  }
 
   const body = await parseJsonBody(request);
   const nameCheck = validateFullName(body.fullName);
@@ -52,6 +45,14 @@ export async function POST(request) {
     return NextResponse.json(
       { error: 'Password and confirm password do not match.' },
       { status: 400 }
+    );
+  }
+
+  const ip = getClientIp(request);
+  if (!checkSlidingRateLimit('register', ip, 60, 15 * 60 * 1000)) {
+    return NextResponse.json(
+      { error: 'Too many registration attempts. Please try again later.' },
+      { status: 429 }
     );
   }
 
@@ -100,8 +101,18 @@ export async function POST(request) {
       .returning();
 
     const created = inserted[0];
-    const response = NextResponse.json({ user: toSafeUser(created) }, { status: 201 });
-    await createFreshSession(request, response, created.id, 'student', false);
+    const { rawToken, ttlSec } = await createFreshSession(
+      request,
+      null,
+      created.id,
+      'student',
+      false
+    );
+    const response = NextResponse.json(
+      { user: toSafeUser(created), sessionToken: rawToken },
+      { status: 201 }
+    );
+    attachSessionCookie(response, rawToken, ttlSec, request);
     return response;
   } catch (err) {
     const pgCode = err?.code || err?.cause?.code;

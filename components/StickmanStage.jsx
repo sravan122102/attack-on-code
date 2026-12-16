@@ -2,6 +2,7 @@
 
 import React from 'react';
 import {
+  Award,
   CheckCircle2,
   Flame,
   Heart,
@@ -12,6 +13,7 @@ import {
   Trophy,
   Zap,
 } from 'lucide-react';
+import { ARENA_STAGES, GAME_MODES } from '@/lib/shared/gameDefinitions.js';
 
 const VERDICT_META = {
   IDLE: {
@@ -62,7 +64,33 @@ const VERDICT_META = {
     accent: 'text-[#F43F8E]',
     icon: <ShieldAlert className="w-4 h-4 text-[#F43F8E]" />,
   },
+  MEMORY_LIMIT_EXCEEDED: {
+    label: 'WINCH OVERLOADED — MEMORY LIMIT EXCEEDED!',
+    sublabel: 'Peak heap/RSS memory exceeded the sandbox allocation cap!',
+    accent: 'text-[#FB923C]',
+    icon: <ShieldAlert className="w-4 h-4 text-[#FB923C]" />,
+  },
+  OUTPUT_LIMIT_EXCEEDED: {
+    label: 'BUFFER FLOODED — OUTPUT LIMIT EXCEEDED!',
+    sublabel: 'Program stdout/stderr exceeded the sandbox output limit!',
+    accent: 'text-[#FB923C]',
+    icon: <ShieldAlert className="w-4 h-4 text-[#FB923C]" />,
+  },
+  RESTRICTED_OPERATION: {
+    label: 'SANDBOX LOCKDOWN — RESTRICTED OPERATION!',
+    sublabel: 'Blocked unauthorized filesystem, network, or process syscall!',
+    accent: 'text-[#F43F8E]',
+    icon: <ShieldAlert className="w-4 h-4 text-[#F43F8E]" />,
+  },
+  INTERNAL_ERROR: {
+    label: 'ARENA WORKER INTERRUPTED — INTERNAL ERROR',
+    sublabel: 'Infrastructure failure detected (not a Wrong Answer) — retry safely',
+    accent: 'text-[#FACC15]',
+    icon: <ShieldAlert className="w-4 h-4 text-[#FACC15]" />,
+  },
 };
+
+const FAILED_CASE_BADGES = new Set(['FAILED', 'TLE', 'MLE', 'OLE', 'RE', 'RESTRICTED', 'ERR']);
 
 export function StickmanStage({
   verdict,
@@ -73,21 +101,32 @@ export function StickmanStage({
   diagnostics = [],
   compileError,
   scoreBreakdown,
+  partialScoring = null,
   lastFloatingEvent,
   shakeKey,
   onJumpToLine,
+  stageMeta = ARENA_STAGES[0],
+  gameMode = 'rescue',
+  comboStreak = 0,
+  reducedMotion = false,
+  rewardNotice = null,
 }) {
+  const activeStage = stageMeta || ARENA_STAGES[0];
+  const modeMeta = GAME_MODES.find((m) => m.id === gameMode) || GAME_MODES[0];
+
   const totalCases = Math.max(1, results.length);
   const passedCount = results.filter((r) => r.status === 'PASSED').length;
-  const failedIndex = results.findIndex(
-    (r) => r.status === 'FAILED' || r.status === 'TLE' || r.status === 'RE'
-  );
+  const failedIndex = results.findIndex((r) => FAILED_CASE_BADGES.has(r.status));
 
+  const isInfraError = verdict === 'INTERNAL_ERROR';
   const isFailed =
     verdict === 'WRONG_ANSWER' ||
     verdict === 'TIME_LIMIT_EXCEEDED' ||
+    verdict === 'MEMORY_LIMIT_EXCEEDED' ||
+    verdict === 'OUTPUT_LIMIT_EXCEEDED' ||
     verdict === 'RUNTIME_ERROR' ||
-    verdict === 'COMPILE_ERROR';
+    verdict === 'COMPILE_ERROR' ||
+    verdict === 'RESTRICTED_OPERATION';
   const isVictory = verdict === 'ACCEPTED';
   const isRunning = verdict === 'RUNNING' || verdict === 'COMPILING';
 
@@ -112,6 +151,8 @@ export function StickmanStage({
 
   const heroStroke = isFailed
     ? '#F43F8E'
+    : isInfraError
+    ? '#FACC15'
     : isVictory
     ? '#FACC15'
     : passedCount >= 4
@@ -122,6 +163,8 @@ export function StickmanStage({
 
   const capeColor = isFailed
     ? '#9F1239'
+    : isInfraError
+    ? '#CA8A04'
     : isVictory
     ? '#FACC15'
     : passedCount >= 3
@@ -130,6 +173,9 @@ export function StickmanStage({
 
   const meta = VERDICT_META[verdict] || VERDICT_META.IDLE;
   const crystalXs = [108, 198, 288, 378, 468, 558];
+  const transitionStyle = reducedMotion
+    ? 'none'
+    : 'transform 340ms cubic-bezier(0.16, 1, 0.3, 1)';
 
   return (
     <div
@@ -140,7 +186,7 @@ export function StickmanStage({
           : isFailed
           ? 'border-[#F43F8E] shadow-[#F43F8E]/20'
           : 'border-[#6D28D9]/70 shadow-[#8B5CF6]/15'
-      } bg-[#130E29] ${isFailed && shakeKey > 0 ? 'animate-shake' : ''}`}
+      } bg-[#130E29] ${isFailed && shakeKey > 0 && !reducedMotion ? 'animate-shake' : ''}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3 border-b border-[#2D225A] bg-gradient-to-r from-[#1A1338] via-[#211647] to-[#1A1338]">
         <div className="flex items-center gap-3 min-w-0">
@@ -151,16 +197,20 @@ export function StickmanStage({
             <div className={`font-arcade text-xs sm:text-sm tracking-wide truncate ${meta.accent}`}>
               {meta.label}
             </div>
-            <p className="text-xs text-[#C4B5FD] truncate">{meta.sublabel}</p>
+            <p className="text-xs text-[#C4B5FD] truncate">
+              Stage {activeStage.stage}: {activeStage.name} · {modeMeta.name} · {meta.sublabel}
+            </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-5 shrink-0">
-          {passedCount > 0 && !isFailed && (
+          {(passedCount > 0 && !isFailed) || comboStreak > 0 ? (
             <div className="font-arcade text-xs text-[#FACC15] tabular-nums">
-              {passedCount}x COMBO
+              {passedCount > 0 && !isFailed
+                ? `${passedCount}x HOIST`
+                : `${comboStreak}x STREAK`}
             </div>
-          )}
+          ) : null}
 
           <div className="flex items-center gap-2" aria-label={`Lives ${lives} of ${maxLives}`}>
             <span className="text-xs font-mono text-[#E9D5FF] tabular-nums">
@@ -172,7 +222,7 @@ export function StickmanStage({
                 return (
                   <Heart
                     key={idx}
-                    className={`w-4 h-4 transition-all duration-200 ${
+                    className={`w-4 h-4 ${
                       filled
                         ? 'fill-[#F43F8E] text-[#F43F8E] scale-110 drop-shadow-[0_0_6px_rgba(244,63,142,0.7)]'
                         : 'text-[#3B2E70] scale-90'
@@ -189,11 +239,11 @@ export function StickmanStage({
         </div>
       </div>
 
-      <div className="relative bg-gradient-to-b from-[#161036] via-[#1E1346] to-[#2B1038] px-3 pt-2 pb-1 select-none overflow-hidden">
+      <div className="relative bg-[#161036] px-3 pt-2 pb-1 select-none overflow-hidden">
         {lastFloatingEvent && (
           <div
             key={lastFloatingEvent.id}
-            className={`animate-float-up pointer-events-none absolute top-4 right-6 z-20 font-arcade text-xs sm:text-sm px-3 py-1 rounded-lg border ${
+            className={`${reducedMotion ? '' : 'animate-float-up'} pointer-events-none absolute top-4 right-6 z-20 font-arcade text-xs sm:text-sm px-3 py-1 rounded-lg border ${
               lastFloatingEvent.tone === 'good'
                 ? 'bg-[#064E3B]/80 border-[#34D399] text-[#34D399]'
                 : 'bg-[#881337]/85 border-[#F43F8E] text-[#FDA4AF]'
@@ -210,15 +260,15 @@ export function StickmanStage({
           aria-label={`Attack on Code hanging stickman stage: ${meta.label}`}
         >
           <defs>
-            <linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#120C2E" />
-              <stop offset="55%" stopColor="#241554" />
-              <stop offset="100%" stopColor="#3B1045" />
+            <linearGradient id={`skyGrad-${activeStage.stage}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={activeStage.skyTop} />
+              <stop offset="55%" stopColor={activeStage.skyMid} />
+              <stop offset="100%" stopColor={activeStage.skyBot} />
             </linearGradient>
-            <linearGradient id="beamGrad" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stopColor="#8B5CF6" />
-              <stop offset="50%" stopColor="#22D3EE" />
-              <stop offset="100%" stopColor="#FACC15" />
+            <linearGradient id={`beamGrad-${activeStage.stage}`} x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor={activeStage.beamFrom} />
+              <stop offset="50%" stopColor={activeStage.beamMid} />
+              <stop offset="100%" stopColor={activeStage.beamTo} />
             </linearGradient>
             <linearGradient id="plasmaGrad" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#F43F8E" stopOpacity="0.95" />
@@ -235,9 +285,9 @@ export function StickmanStage({
             </radialGradient>
           </defs>
 
-          <rect x="0" y="0" width="780" height="232" fill="url(#skyGrad)" />
-          <polygon points="90,232 180,0 240,0 160,232" fill="#22D3EE" opacity="0.06" />
-          <polygon points="410,232 490,0 560,0 470,232" fill="#F43F8E" opacity="0.07" />
+          <rect x="0" y="0" width="780" height="232" fill={`url(#skyGrad-${activeStage.stage})`} />
+          <polygon points="90,232 180,0 240,0 160,232" fill={activeStage.beamMid} opacity="0.06" />
+          <polygon points="410,232 490,0 560,0 470,232" fill={activeStage.beamFrom} opacity="0.07" />
           <polygon points="620,232 690,0 745,0 685,232" fill="#FACC15" opacity="0.08" />
 
           {[
@@ -290,7 +340,16 @@ export function StickmanStage({
             />
           </g>
 
-          <rect x="28" y="20" width="668" height="14" rx="4" fill="#1E1B4B" stroke="url(#beamGrad)" strokeWidth="2.5" />
+          <rect
+            x="28"
+            y="20"
+            width="668"
+            height="14"
+            rx="4"
+            fill="#1E1B4B"
+            stroke={`url(#beamGrad-${activeStage.stage})`}
+            strokeWidth="2.5"
+          />
           <rect
             x="32"
             y="24"
@@ -298,14 +357,14 @@ export function StickmanStage({
             height="6"
             rx="3"
             fill={isFailed ? '#F43F8E' : isVictory ? '#34D399' : '#22D3EE'}
-            style={{ transition: 'width 280ms ease' }}
+            style={{ transition: reducedMotion ? 'none' : 'width 280ms ease' }}
           />
 
           {results.map((tc, idx) => {
             const cx = crystalXs[idx] || 108 + idx * 88;
             const passed = tc.status === 'PASSED';
             const running = tc.status === 'RUNNING';
-            const failed = tc.status === 'FAILED' || tc.status === 'TLE' || tc.status === 'RE';
+            const failed = FAILED_CASE_BADGES.has(tc.status);
 
             const fill = passed
               ? '#34D399'
@@ -358,7 +417,7 @@ export function StickmanStage({
 
           <g>
             <rect x="44" y="196" width="570" height="36" fill="url(#plasmaGrad)" />
-            <g className="animate-plasma">
+            <g className={reducedMotion ? '' : 'animate-plasma'}>
               <path
                 d="M 20 198 Q 50 186 80 198 T 140 198 T 200 198 T 260 198 T 320 198 T 380 198 T 440 198 T 500 198 T 560 198 T 620 198 T 680 198 L 680 214 L 20 214 Z"
                 fill="#F43F8E"
@@ -380,7 +439,7 @@ export function StickmanStage({
               fontFamily="Silkscreen, monospace"
               opacity="0.85"
             >
-              DANGER ZONE · BUG PLASMA PIT
+              {activeStage.pitLabel || 'DANGER ZONE · BUG PLASMA PIT'}
             </text>
           </g>
 
@@ -388,7 +447,7 @@ export function StickmanStage({
             <g
               style={{
                 transform: `translateX(${anchorX}px)`,
-                transition: 'transform 340ms cubic-bezier(0.16, 1, 0.3, 1)',
+                transition: transitionStyle,
               }}
             >
               <rect x="-14" y="26" width="28" height="12" rx="3" fill="#FACC15" stroke="#0E0B1E" strokeWidth="2" />
@@ -417,7 +476,7 @@ export function StickmanStage({
                   stroke={passedCount >= 4 ? '#34D399' : '#22D3EE'}
                   strokeWidth="3.5"
                   strokeDasharray={isRunning ? '6 3' : undefined}
-                  style={{ transition: 'all 320ms cubic-bezier(0.16, 1, 0.3, 1)' }}
+                  style={{ transition: reducedMotion ? 'none' : 'all 320ms cubic-bezier(0.16, 1, 0.3, 1)' }}
                 />
               )}
             </g>
@@ -433,7 +492,7 @@ export function StickmanStage({
           )}
 
           {isVictory && (
-            <g className="animate-confetti">
+            <g className={reducedMotion ? '' : 'animate-confetti'}>
               <circle cx="622" cy="54" r="4" fill="#F43F8E" />
               <circle cx="654" cy="36" r="5" fill="#FACC15" />
               <circle cx="696" cy="44" r="4.5" fill="#22D3EE" />
@@ -447,12 +506,14 @@ export function StickmanStage({
           <g
             style={{
               transform: `translate(${stickmanX}px, ${stickmanY}px) rotate(${stickmanRotate}deg)`,
-              transition: 'transform 340ms cubic-bezier(0.16, 1, 0.3, 1)',
+              transition: transitionStyle,
             }}
           >
             <g
               className={
-                isVictory
+                reducedMotion
+                  ? ''
+                  : isVictory
                   ? 'animate-victory-hop'
                   : isFailed
                   ? ''
@@ -570,6 +631,13 @@ export function StickmanStage({
         </svg>
       </div>
 
+      {rewardNotice && (
+        <div className="px-5 py-2.5 border-t border-[#FACC15]/40 bg-[#422006]/50 flex flex-wrap items-center gap-3 text-xs font-mono text-[#FEF08A]">
+          <Award className="w-4 h-4 text-[#FACC15] shrink-0" />
+          <span>{rewardNotice}</span>
+        </div>
+      )}
+
       {(diagnostics.length > 0 || compileError) && (
         <div className="px-5 py-3 border-t border-[#F43F8E]/50 bg-[#4C0519]/65 font-mono text-xs text-[#FECDD3] space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -658,10 +726,33 @@ export function StickmanStage({
         </div>
       )}
 
+      {partialScoring?.partialScoringEnabled && (
+        <div className="px-5 py-2.5 border-t border-[#2D225A] bg-[#161036] flex flex-wrap items-center justify-between gap-3 text-xs font-mono tabular-nums">
+          <div className="text-[#C4B5FD]">
+            Subtask Partial Score:{' '}
+            <strong className="text-[#FACC15]">
+              {partialScoring.partialScore}/{partialScoring.maxPartialScore} PTS
+            </strong>
+          </div>
+          {Array.isArray(partialScoring.subtaskResults) && partialScoring.subtaskResults.length > 0 && (
+            <div className="flex flex-wrap items-center gap-3">
+              {partialScoring.subtaskResults.map((st) => (
+                <span
+                  key={st.id}
+                  className={st.passed ? 'text-[#34D399]' : 'text-[#94A3B8]'}
+                >
+                  {st.name}: {st.awarded}/{st.weight}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 border-t border-[#2D225A] divide-x divide-[#261D4D] bg-[#100C24]">
         {results.map((r, i) => {
           const isPass = r.status === 'PASSED';
-          const isBad = r.status === 'FAILED' || r.status === 'TLE' || r.status === 'RE';
+          const isBad = FAILED_CASE_BADGES.has(r.status);
           const isRun = r.status === 'RUNNING';
           return (
             <div key={r.testCaseId} className="px-3.5 py-2 text-xs">
