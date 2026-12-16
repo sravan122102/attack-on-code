@@ -57,6 +57,57 @@ npm run start
 
 ---
 
+## System Architecture Diagram
+
+```mermaid
+flowchart TB
+    subgraph Client["Browser Client (React 19, Tailwind CSS v4, Next.js App Router)"]
+        UI_Arena["Hanging Stickman Arena<br/>(6 Stages · 6 Game Modes · Code Lab)"]
+        UI_Learn["Learning & Analytics<br/>(24-Topic Mastery · Calendar · Recs)"]
+        UI_Contest["Competitive Contests<br/>(Registration · Countdowns · ELO Table)"]
+        UI_Staff["Staff & Admin Studio<br/>(Problem Versioning · Bulk Import · Telemetry)"]
+    end
+
+    subgraph API["Next.js 16 Server & Domain Engines (/app/api/* & /lib/server/*)"]
+        Auth["Auth & Security Layer<br/>(scrypt · SHA-256 Sessions · CSRF · RBAC · Firebase Admin ID Token)"]
+        Rel["Reliability & Health<br/>(apiResponse · envValidation · /api/health, /db, /judge)"]
+        Game["Game Progression Engine<br/>(active_game_sessions · Daily/Weekly Missions · Achievements)"]
+        Contest["Contest & ELO Engine<br/>(Live Windows · ICPC Scoring · Pairwise ELO Finalizer)"]
+        Learn["Deterministic Learning & Analytics<br/>(24-Topic Mastery · Weakness Detector · SQL Aggregations)"]
+        Queue["Judge V2 Queue Worker<br/>(Concurrency Pool · Orphan Recovery · Heartbeats · Audit Logs)"]
+    end
+
+    subgraph Sandbox["Isolated Evaluation Sandboxes (/tmp/aoc-judge-submissions)"]
+        Exec["Native Toolchains<br/>Python 3 (-I) · C++20/17/23 (g++) · C17 (gcc) · Node (--permission)"]
+        Guards["OS & Resource Guards<br/>unshare -n · nobody UID · SIGKILL Group Cleanup · C++ Binary Cache"]
+    end
+
+    subgraph DB["PostgreSQL / Cloud SQL (19 Tables via Drizzle ORM + Pooled pg)"]
+        DB_Core[("users · sessions · custom_problems · problem_versions")]
+        DB_Judge[("evaluation_jobs · evaluation_results · judge_receipts · evaluation_audit_logs · worker_health")]
+        DB_Play[("submissions · game_runs · active_game_sessions · contests · contest_registrations · contest_scores · contest_participants")]
+    end
+
+    Client -->|"HTTPS + HttpOnly Cookie + CSRF Headers"| Auth
+    Auth --> Rel
+    Auth --> Game
+    Auth --> Contest
+    Auth --> Learn
+    Auth --> Queue
+
+    Queue -->|"Spawn Ephemeral Sandbox"| Exec
+    Exec --- Guards
+    Queue -->|"Atomic Single-Use Receipt Nonce"| DB_Judge
+
+    Game -->|"Transactional Progression & Rewards"| DB_Play
+    Contest -->|"Server-Authoritative Scores & ELO"| DB_Play
+    Learn -->|"Indexed Metadata Queries (No Raw Code)"| DB_Play
+    Auth -->|"Parameterized Drizzle Queries"| DB_Core
+    Rel -->|"SELECT 1 Ping & Worker Summary"| DB_Judge
+```
+
+---
+
 ## Key API Endpoints
 
 | Area | Endpoints |
