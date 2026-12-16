@@ -230,11 +230,11 @@ async function main() {
     `verdict=${jsFsRes.finalVerdict}`
   );
 
-  // C3: Network isolation (unshare -n) blocks TCP connect
+  // C3: Network isolation (unshare -n when supported, fallback static guard on restricted CI)
   const pyNetRes = evaluateSubmissionV2({
     problem: twoSum,
     language: 'python',
-    enforceStaticGuard: false,
+    enforceStaticGuard: !caps.sandbox.netNsIsolation,
     code: `import socket\nclass Solution:\n    def twoSum(self, nums, target):\n        s = socket.socket()\n        s.settimeout(1.0)\n        s.connect(("1.1.1.1", 80))\n        return [0, 1]`,
   });
   record(

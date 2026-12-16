@@ -411,6 +411,7 @@ async function main() {
           complexity: 'O(n)',
           score: 0,
           code: '# attempt 1',
+          createdAt: new Date(Date.now() - 2000),
         },
         {
           id: `${tag}_sub2`,
@@ -427,6 +428,7 @@ async function main() {
           complexity: 'O(n)',
           score: 420,
           code: '# attempt 2',
+          createdAt: new Date(Date.now() - 1000),
         },
       ]);
 
