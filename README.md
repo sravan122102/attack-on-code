@@ -18,7 +18,7 @@ A gamified competitive programming and DSA learning ecosystem built with **Next.
 ## Quick Start
 
 ### 1. Prerequisites
-- **Node.js 20+** and `npm` (or `bun`)
+- **Node.js 20+** and `npm`
 - **PostgreSQL 15+** (or Cloud SQL instance; falls back to `.aoc-local-db.json` for local dev if `SQL_*` vars are omitted)
 - Native compilers in `PATH` for full multi-language judge support: `python3`, `g++`, `gcc`, `node`
 
@@ -114,7 +114,7 @@ flowchart TB
 |---|---|
 | **Health & Reliability** | `GET /api/health`, `GET /api/health/db`, `GET /api/health/judge` |
 | **Catalog & State** | `GET /api/problems`, `GET /api/app-state`, `GET /api/leaderboard` |
-| **Judge & Submissions** | `POST /api/judge`, `POST /api/judge/jobs`, `GET /api/judge/jobs/[id]`, `POST /api/submissions` |
+| **Judge & Submissions** | `POST /api/judge`, `POST /api/judge/submit`, `GET /api/judge/status/[jobId]`, `GET /api/judge/stream/[jobId]`, `GET /api/judge/capabilities`, `POST /api/submissions` |
 | **Learning & Analytics** | `GET /api/analytics/student`, `GET /api/learning/recommendations` |
 | **Game Progression** | `GET/POST/DELETE /api/game/session`, `POST /api/user/preferences` |
 | **Competitive Contests** | `GET/POST /api/contests`, `POST /api/contests/register`, `GET /api/contests/[id]`, `POST /api/contests/[id]/finalize` |

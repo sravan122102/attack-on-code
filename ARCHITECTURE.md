@@ -42,7 +42,7 @@ Migrations reside in `/drizzle/` (`0001_*`, `0002_*`, `0003_platform_intelligenc
 ## 3. Core Subsystems
 
 ### A. Judge V2 Pipeline (`lib/server/judge/*`)
-1. `POST /api/judge` (or `POST /api/judge/jobs`) validates problem access, rate limits, and language runtime.
+1. `POST /api/judge` (or `POST /api/judge/submit`) validates problem access, rate limits, and language runtime.
 2. `queueWorker.js` enqueues `evaluationJobs` and dispatches execution under bounded concurrency, updating `workerHealth` heartbeats and recovering stale/orphaned jobs (`recoverOrphanedEvaluationJobs`).
 3. `sandbox.js` + `compiler.js` + `evaluator.js` compile C/C++ with SHA-256 binary caching, execute tests in isolated temp workspaces, enforce CPU/wall/memory/output caps, strip hidden test details, and emit a cryptographic single-use `judgeReceipts` nonce plus an `evaluationAuditLogs` entry.
 4. `POST /api/submissions` atomically consumes the receipt/job, updates `activeGameSessions`, executes `gameEngine` and `contestEngine` inside a single `db.transaction`, and returns updated player progression.
