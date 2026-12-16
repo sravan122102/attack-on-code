@@ -15,7 +15,7 @@ if (process.env.APP_URL) {
 const nextConfig = {
   output: 'standalone',
   allowedDevOrigins: dynamicDevOrigins,
-  serverExternalPackages: ['pg', 'firebase-admin', 'nodemailer'],
+  serverExternalPackages: ['pg', 'nodemailer'],
   images: {
     unoptimized: true,
   },

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
@@ -172,7 +173,9 @@ function evaluateSqlCondition(expr, rowOrContext, registry) {
   return true;
 }
 
-const LOCAL_DB_FILE = path.join(process.cwd(), '.aoc-local-db.json');
+const LOCAL_DB_FILE = process.env['VERCEL']
+  ? path.join(os.tmpdir(), '.aoc-local-db.json')
+  : path.join(process.cwd(), '.aoc-local-db.json');
 
 function getTimestampKeysForTable(table) {
   const keys = new Set();
