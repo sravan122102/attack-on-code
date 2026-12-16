@@ -51,7 +51,7 @@ export async function POST(request) {
     if (!jobId) {
       return NextResponse.json({ error: 'jobId is required.' }, { status: 400 });
     }
-    const res = await requeueFailedJob(jobId);
+    const res = await requeueFailedJob(jobId, auth.user.id);
     if (res.error) {
       return NextResponse.json({ error: res.error }, { status: 400 });
     }
@@ -60,7 +60,7 @@ export async function POST(request) {
 
   if (action === 'toggle_worker') {
     const enabled = Boolean(body.enabled);
-    const worker = await setWorkerEnabled(enabled);
+    const worker = await setWorkerEnabled(enabled, auth.user.id);
     return NextResponse.json({ ok: true, worker });
   }
 

@@ -1,42 +1,55 @@
-# Attack on Code
+# Attack on Code 3.1
 
-A gamified competitive programming and DSA learning platform built with **Next.js (App Router, JavaScript & JSX)** where players solve **330+ verified coding challenges across 24 DSA topics**, rescue their **hanging stickman** test case by test case across **6 unlockable arena stages**, compete across **6 game modes**, earn achievements and daily/weekly missions, and climb server-verified Hall of Slayers leaderboards.
-
----
-
-## Highlights
-
-- **Hanging Stickman Rescue Stage (6 Unlockable Stages)** — Positioned at the top of the arena above a bubbling plasma pit. Passing each test case hoists your stickman higher toward the Golden Victory Deck (`+1 HP` and combo multiplier), while Wrong Answer, TLE, Runtime Error, or Compile Error snaps the grapple cable. Unlock themed stages (`Wall Maria Outpost` → `Titan Throne Apex`) as you earn XP.
-- **6 Distinct Game Modes** — Play **Rescue Mode**, **Survival Mode** (wave streak with max 2 mistakes), **Time Attack** (8-minute countdown clock), **Boss Rush** (3-problem Easy → Medium → Hard gauntlet), **Daily Quest** (featured daily problem with 1.5x XP bonus), and **Practice Mode** (zero combo penalties).
-- **330 Verified DSA Challenges (24 Topics)** — 105 Easy, 135 Medium, and 90 Hard original function-oriented problems covering all 24 core DSA topics (`Arrays and Strings`, `Hashing`, `Two Pointers`, `Sliding Window`, `Binary Search`, `Sorting`, `Recursion`, `Backtracking`, `Linked Lists`, `Stacks and Queues`, `Trees`, `Binary Search Trees`, `Heaps`, `Graphs`, `Dynamic Programming`, `Greedy Algorithms`, `Tries`, `Bit Manipulation`, `Disjoint Set Union`, `Segment Trees`, `Fenwick Trees`, `Number Theory`, `Mathematical Algorithms`, and `Advanced Graph Algorithms`). Hidden test cases and reference solutions remain strictly server-side.
-- **Progression, Missions & Personal Bests** — Includes 12 unlockable achievement badges, 3 rotating daily missions, weekly challenge tracking, 24-topic mastery progress, personal best records, bookmarked problems, and full game-run history.
-- **Hardened Server-Authoritative Judge & Anti-Cheat** — Executes user functions inside isolated temporary sandboxes using **Python 3 (`python3 -I`)**, **C++ 20 (`g++`)**, **C 17 (`gcc`)**, and **Java 21**, with exact line/column compiler diagnostics. Full submissions issue single-use cryptographic `judgeReceipts` atomically consumed by `POST /api/submissions` so scores, XP, and streaks cannot be forged or replayed.
-- **Staff Problem Bank, Bulk Import & Telemetry Studio** — Organizers and Admins can publish custom problems (with server-side Python reference solution verification), bulk import JSON problem packs, manage contests & squads, inspect live platform telemetry, and manage staff/student RBAC roles.
-- **Accessibility & Low-RAM Optimization** — Includes a persistent **Reduced Motion** toggle (`data-reduced-motion="true"`), 25-row paginated problem catalog, optional CRT scanlines, and toggleable Web Audio 8-bit SFX.
+A gamified competitive programming and DSA learning ecosystem built with **Next.js 16 (App Router, JavaScript & JSX)**, **PostgreSQL + Drizzle ORM**, and an **isolated multi-language code evaluation engine**. Players conquer **330+ verified DSA challenges across 24 topics**, rescue their hanging stickman across **6 unlockable stages** and **6 distinct game modes**, track mastery through deterministic learning intelligence and submission analytics, and compete in ELO-rated contests.
 
 ---
 
-## Tech Stack
+## Core Capabilities
 
-- **Framework:** Next.js 16 (App Router, Server & Client Components) — JavaScript & JSX
-- **UI & Styling:** React 19, Tailwind CSS v4 (`@tailwindcss/postcss`), Lucide Icons
-- **Database & ORM:** Cloud SQL (PostgreSQL), `pg`, Drizzle ORM (`drizzle-orm`) with local fallback
-- **Authentication:** `scrypt` password hashing + `HttpOnly; Secure; SameSite=None; Partitioned` sessions + Firebase Google Sign-In (`firebase` & `firebase-admin`)
-- **Code Execution:** Isolated server-side sandbox running `python3`, `g++`, `gcc`, and Java diagnostics
+- **Hanging Stickman Rescue & 6 Game Modes** — Play `Rescue`, `Survival`, `Time Attack`, `Boss Rush`, `Daily Quest`, and `Practice` modes across 6 unlockable stages (`Wall Maria Outpost` → `Titan Throne Apex`), with server-persisted active sessions (`active_game_sessions`) for interrupted run recovery, daily/weekly mission rollovers, personal bests, and 12 achievements.
+- **330+ Verified DSA Challenges (24 Canonical Topics)** — 105 Easy, 135 Medium, and 90 Hard challenges spanning Arrays, Graphs, Dynamic Programming, Tries, Segment Trees, Fenwick Trees, DSU, Number Theory, and Advanced Graph Algorithms. Hidden test cases and reference solutions remain strictly server-side.
+- **Hardened Judge V2 Sandbox** — Compiles and runs Python 3 (`-I`), C++20/17/23 (`g++`), C17 (`gcc`), and JavaScript (`node --permission`) in ephemeral isolated workspaces with SHA-256 C++ binary caching, memory/output/CPU limits, atomic `judge_receipts` anti-replay nonces, orphaned job recovery, and `evaluation_audit_logs`.
+- **Deterministic Learning Engine & Student Analytics** — Computes 0–100 mastery across all 24 DSA topics without external AI APIs, identifies plateaus, weak topics, repeated TLEs, and revision needs, renders explainable recommendations + curated learning paths, and visualizes 90-day submission calendars, weekly/monthly progression, and first-attempt accuracy.
+- **ELO-Rated Competitive Contests** — Server-authoritative contest windows, explicit registration, live countdowns, ICPC penalty + speed-bonus contest scoring decoupled from arcade XP, per-problem solve analytics, and Codeforces-style pairwise ELO finalization.
+- **Staff & Admin Intelligence Studio** — Staff problem authoring with `draft`/`published` workflow, reference-solution verification, immutable `problem_versions` history + rollback, bulk JSON validation import, 14-day/8-week platform telemetry, judge error rates, and paginated student analytics.
 
 ---
 
-## Verification & Catalog Validation
+## Quick Start
 
-Validate all 330 built-in problems and their Python reference solutions:
+### 1. Prerequisites
+- **Node.js 20+** and `npm` (or `bun`)
+- **PostgreSQL 15+** (or Cloud SQL instance; falls back to `.aoc-local-db.json` for local dev if `SQL_*` vars are omitted)
+- Native compilers in `PATH` for full multi-language judge support: `python3`, `g++`, `gcc`, `node`
 
+### 2. Configure Environment
 ```bash
-node scripts/validateCatalog.mjs
+cp .env.example .env
 ```
+Populate PostgreSQL credentials (`SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME`), `APP_URL`, and optional email / `ADMIN_BOOTSTRAP_SECRET` / Firebase client config variables.
 
-Lint, build, and start production:
-
+### 3. Install Dependencies & Apply Schema
 ```bash
+npm install
+npx drizzle-kit push
+```
+(SQL migration files and reversible down migrations are also available in `/drizzle/`.)
+
+### 4. Run & Verify
+```bash
+# Development server (port 3000)
+npm run dev
+
+# Validate all 330 problems, edge cases, starters & reference solutions
+npm run validate:catalog
+
+# Run Judge V2 security, sandbox & concurrency benchmark suite
+npm run test:judge
+
+# Run full platform reliability, learning, contest, game & security test suite
+npm run test
+
+# Lint & production build
 npm run lint
 npm run build
 npm run start
@@ -44,12 +57,16 @@ npm run start
 
 ---
 
-## Key Architecture & API Routes
+## Key API Endpoints
 
-- `GET /api/problems` — Paginated, filtered public problem catalog (no hidden expected outputs or reference solutions exposed)
-- `POST /api/judge` — Compiles & runs user code; issues single-use `receiptNonce` on full submissions
-- `POST /api/submissions` — Atomically consumes `judgeReceipts`, runs server-authoritative progression engine (`lib/server/gameEngine.js`), records `submissions` + `gameRuns`, and updates user XP/combo/stage/achievements
-- `GET /api/leaderboard` — Multi-tab live rankings (`global`, `weekly`, `monthly`, `contest`, `xp`, `rating`)
-- `POST /api/user/preferences` — Persists `reducedMotion`, equipped `currentStage`, `preferredLanguage`, and problem bookmarks
-- `GET/POST /api/staff/problems`, `PATCH/DELETE /api/staff/problems/[id]`, `POST /api/staff/problems/import` — Organizer/Admin problem CRUD with reference-solution verification
-- `GET /api/staff/analytics` — Platform telemetry, language/mode popularity, contest metrics, and top performers
+| Area | Endpoints |
+|---|---|
+| **Health & Reliability** | `GET /api/health`, `GET /api/health/db`, `GET /api/health/judge` |
+| **Catalog & State** | `GET /api/problems`, `GET /api/app-state`, `GET /api/leaderboard` |
+| **Judge & Submissions** | `POST /api/judge`, `POST /api/judge/jobs`, `GET /api/judge/jobs/[id]`, `POST /api/submissions` |
+| **Learning & Analytics** | `GET /api/analytics/student`, `GET /api/learning/recommendations` |
+| **Game Progression** | `GET/POST/DELETE /api/game/session`, `POST /api/user/preferences` |
+| **Competitive Contests** | `GET/POST /api/contests`, `POST /api/contests/register`, `GET /api/contests/[id]`, `POST /api/contests/[id]/finalize` |
+| **Staff Intelligence** | `GET/POST /api/staff/problems`, `PATCH/DELETE /api/staff/problems/[id]`, `GET/POST /api/staff/problems/[id]/versions`, `POST /api/staff/problems/import`, `GET /api/staff/analytics`, `GET /api/staff/students` |
+
+See `/ARCHITECTURE.md` and `/security_spec.md` for full architectural and defensive security documentation.

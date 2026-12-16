@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
-import { desc } from 'drizzle-orm';
+import { asc, desc, eq } from 'drizzle-orm';
 import { db } from '@/db/index.js';
-import { submissions, users } from '@/db/schema.js';
+import { contestParticipants, submissions, users } from '@/db/schema.js';
 import { requireAuth } from '@/lib/server/authSecurity.js';
 import { getAllServerProblems } from '@/lib/server/problemsCatalogServer.js';
 
@@ -30,10 +30,59 @@ export async function GET(request) {
     const allProblems = await getAllServerProblems();
     const totalProblems = allProblems.length;
 
-    const [allUsers, recentSubs] = await Promise.all([
-      db.select().from(users).orderBy(desc(users.totalScore), desc(users.rating)).limit(250),
-      db.select().from(submissions).orderBy(desc(submissions.createdAt)).limit(2000),
+    const [allUsers, recentSubs, contestPartRows] = await Promise.all([
+      db
+        .select({
+          id: users.id,
+          userId: users.userId,
+          fullName: users.fullName,
+          batchName: users.batchName,
+          rating: users.rating,
+          xp: users.xp,
+          streak: users.streak,
+          comboStreak: users.comboStreak,
+          bestCombo: users.bestCombo,
+          survivalBest: users.survivalBest,
+          bossesDefeated: users.bossesDefeated,
+          achievements: users.achievements,
+          currentStage: users.currentStage,
+          solvedIds: users.solvedIds,
+          totalScore: users.totalScore,
+          avgRuntimeMs: users.avgRuntimeMs,
+          preferredLanguage: users.preferredLanguage,
+          livesEarned: users.livesEarned,
+        })
+        .from(users)
+        .orderBy(desc(users.totalScore), desc(users.rating))
+        .limit(250),
+      db
+        .select({
+          userDbId: submissions.userDbId,
+          contestId: submissions.contestId,
+          problemId: submissions.problemId,
+          verdict: submissions.verdict,
+          score: submissions.score,
+          xpEarned: submissions.xpEarned,
+          runtimeMs: submissions.runtimeMs,
+          createdAt: submissions.createdAt,
+        })
+        .from(submissions)
+        .orderBy(desc(submissions.createdAt))
+        .limit(2000),
+      tab === 'contest' && contestId
+        ? db
+            .select()
+            .from(contestParticipants)
+            .where(eq(contestParticipants.contestId, contestId))
+            .orderBy(
+              desc(contestParticipants.solvedCount),
+              desc(contestParticipants.totalScore),
+              asc(contestParticipants.penaltySec)
+            )
+        : Promise.resolve([]),
     ]);
+
+    const contestPartMap = new Map(contestPartRows.map((p) => [p.userDbId, p]));
 
     const nowMs = Date.now();
     const weekCutoffMs = nowMs - 7 * 24 * 60 * 60 * 1000;
@@ -68,16 +117,21 @@ export async function GET(request) {
 
     let entries = allUsers.map((u) => {
       const pStat = periodMap.get(u.id);
+      const cp = contestPartMap.get(u.id);
       const solvedIds = Array.isArray(u.solvedIds) ? u.solvedIds : [];
       const primaryLanguage = VALID_LANGUAGES.has(u.preferredLanguage) ? u.preferredLanguage : 'python';
 
       const displayScore =
-        tab === 'weekly' || tab === 'monthly' || tab === 'contest'
+        tab === 'contest' && cp
+          ? Number(cp.totalScore) || 0
+          : tab === 'weekly' || tab === 'monthly' || tab === 'contest'
           ? pStat?.score || 0
           : Number(u.totalScore) || 0;
 
       const displaySolvedCount =
-        tab === 'weekly' || tab === 'monthly' || tab === 'contest'
+        tab === 'contest' && cp
+          ? Number(cp.solvedCount) || 0
+          : tab === 'weekly' || tab === 'monthly' || tab === 'contest'
           ? pStat?.acceptedSet.size || 0
           : solvedIds.length;
 

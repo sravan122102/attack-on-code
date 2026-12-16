@@ -3,18 +3,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
   BookOpen,
   Check,
+  CheckCircle2,
   Copy,
   Cpu,
+  Edit3,
   Eye,
   EyeOff,
   FlaskConical,
+  History,
   Lock,
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Shield,
   Sliders,
@@ -23,6 +28,7 @@ import {
   Upload,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { ALL_DSA_SUBJECTS } from '@/data/top150Catalog.js';
 import { soundEngine } from '@/lib/client/soundEngine.js';
@@ -33,10 +39,14 @@ import {
   deleteStaffProblem,
   fetchJudgeMonitor,
   fetchProblemEvalConfig,
+  fetchProblemVersions,
   fetchStaffAnalytics,
   fetchStaffProblems,
+  fetchStaffStudents,
+  finalizeContest,
   importStaffProblems,
   postJudgeMonitorAction,
+  rollbackProblemVersion,
   runStaffStressTest,
   saveProblemEvalConfig,
   updateStaffProblem,
@@ -112,6 +122,9 @@ export function StaffStudioView({
 
   const [activeTab, setActiveTab] = useState('create');
   const [title, setTitle] = useState('Scout Regiment Speedrun #15');
+  const [contestDescription, setContestDescription] = useState('Competitive multi-topic DSA contest.');
+  const [contestStartTime, setContestStartTime] = useState('');
+  const [contestRatingEnabled, setContestRatingEnabled] = useState(true);
   const [durationMinutes, setDurationMinutes] = useState(90);
   const [selectedBatchIds, setSelectedBatchIds] = useState([
     batches[0]?.id || 'batch-scouts',
@@ -133,14 +146,17 @@ export function StaffStudioView({
   const [newBatchName, setNewBatchName] = useState('');
   const [newBatchCohort, setNewBatchCohort] = useState('');
 
-  // Staff Problem Manager & Bulk Import state
+  // Staff Problem Manager, Versioning & Bulk Import state
   const [staffCustomProblems, setStaffCustomProblems] = useState([]);
   const [loadingProblems, setLoadingProblems] = useState(false);
   const [savingProblem, setSavingProblem] = useState(false);
+  const [editingProblemId, setEditingProblemId] = useState(null);
   const [pCode, setPCode] = useState('');
   const [pTitle, setPTitle] = useState('');
   const [pSubject, setPSubject] = useState(ALL_DSA_SUBJECTS[0]);
   const [pDifficulty, setPDifficulty] = useState('Medium');
+  const [pStatus, setPStatus] = useState('published');
+  const [pChangeSummary, setPChangeSummary] = useState('');
   const [pStatement, setPStatement] = useState('');
   const [pMethodName, setPMethodName] = useState('');
   const [pParamsJson, setPParamsJson] = useState('[{"name":"nums","type":"int[]"}]');
@@ -151,12 +167,24 @@ export function StaffStudioView({
   const [pPublicJson, setPPublicJson] = useState('[]');
   const [pHiddenJson, setPHiddenJson] = useState('[]');
   const [pRefSolution, setPRefSolution] = useState('');
+  const [showProblemPreview, setShowProblemPreview] = useState(false);
   const [bulkJsonText, setBulkJsonText] = useState('');
   const [importingBulk, setImportingBulk] = useState(false);
+  const [bulkReport, setBulkReport] = useState(null);
+  const [versionModalProblem, setVersionModalProblem] = useState(null);
+  const [versionHistory, setVersionHistory] = useState([]);
+  const [loadingVersions, setLoadingVersions] = useState(false);
+  const [rollingBackVersion, setRollingBackVersion] = useState(null);
 
-  // Staff Telemetry Analytics
+  // Staff Telemetry Analytics & Student Drilldown
   const [analyticsData, setAnalyticsData] = useState(null);
   const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+  const [studentsData, setStudentsData] = useState({ items: [], page: 1, totalPages: 1, totalCount: 0 });
+  const [loadingStudents, setLoadingStudents] = useState(false);
+  const [studentSearch, setStudentSearch] = useState('');
+  const [studentBatchFilter, setStudentBatchFilter] = useState('ALL');
+  const [studentSort, setStudentSort] = useState('totalScore');
+  const [studentPage, setStudentPage] = useState(1);
 
   // Admin Role Management state
   const [adminUsers, setAdminUsers] = useState([]);
@@ -245,6 +273,24 @@ export function StaffStudioView({
     }
   };
 
+  const loadStudentsDrilldown = async (opts = {}) => {
+    setLoadingStudents(true);
+    try {
+      const res = await fetchStaffStudents({
+        page: opts.page ?? studentPage,
+        limit: 10,
+        search: opts.search ?? studentSearch,
+        batch: opts.batch ?? studentBatchFilter,
+        sort: opts.sort ?? studentSort,
+      });
+      setStudentsData(res);
+    } catch (err) {
+      setStudioError(err instanceof Error ? err.message : 'Failed to load student analytics.');
+    } finally {
+      setLoadingStudents(false);
+    }
+  };
+
   const loadProblemConfig = async (pid) => {
     if (!pid) return;
     setLoadingEvalConfig(true);
@@ -292,6 +338,7 @@ export function StaffStudioView({
       loadStaffProblemManager();
     } else if (isStaff && activeTab === 'analytics') {
       loadAnalytics();
+      loadStudentsDrilldown({ page: 1 });
     } else if (isStaff && activeTab === 'eval_lab') {
       loadProblemConfig(evalProblemId);
     } else if (isStaff && activeTab === 'judge_monitor') {
@@ -349,13 +396,21 @@ export function StaffStudioView({
     setCreating(true);
     setStudioError(null);
     const code = generateJoinCode();
+    const startIso = contestStartTime ? new Date(contestStartTime).toISOString() : undefined;
+    const endIso = startIso
+      ? new Date(new Date(startIso).getTime() + durationMinutes * 60000).toISOString()
+      : undefined;
     const newContest = {
       id: `contest-${Date.now()}`,
       title: title.trim(),
+      description: contestDescription.trim(),
       joinCode: code,
       inviteUrl: `https://attackoncode.gg/join/${code}`,
-      status: 'Live',
+      status: startIso && new Date(startIso) > new Date() ? 'Upcoming' : 'Live',
       durationMinutes,
+      startTime: startIso,
+      endTime: endIso,
+      ratingEnabled: contestRatingEnabled,
       elapsedMinutes: 0,
       assignedBatchIds: selectedBatchIds.length > 0 ? selectedBatchIds : [batches[0]?.id || 'batch-scouts'],
       problemIds: selectedProblemIds,
@@ -375,6 +430,21 @@ export function StaffStudioView({
       setStudioError(err instanceof Error ? err.message : 'Unable to publish contest.');
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleFinalizeContestFromStudio = async (contestId) => {
+    setStudioError(null);
+    setStudioNotice(null);
+    try {
+      const res = await finalizeContest(contestId);
+      setStudioNotice(
+        `Finalized ratings for ${res.updatedParticipants ?? 0} contest participants!`
+      );
+      soundEngine.playVictoryFanfare();
+      if (onProblemsChanged) await onProblemsChanged();
+    } catch (err) {
+      setStudioError(err instanceof Error ? err.message : 'Failed to finalize contest ratings.');
     }
   };
 
@@ -404,12 +474,35 @@ export function StaffStudioView({
     }
   };
 
+  const resetProblemForm = () => {
+    setEditingProblemId(null);
+    setPCode('');
+    setPTitle('');
+    setPSubject(ALL_DSA_SUBJECTS[0]);
+    setPDifficulty('Medium');
+    setPStatus('published');
+    setPChangeSummary('');
+    setPStatement('');
+    setPMethodName('');
+    setPParamsJson('[{"name":"nums","type":"int[]"}]');
+    setPReturnType('int');
+    setPTimeComplex('O(n)');
+    setPSpaceComplex('O(n)');
+    setPExamplesJson('[]');
+    setPPublicJson('[]');
+    setPHiddenJson('[]');
+    setPRefSolution('');
+  };
+
   const loadSampleTemplate = () => {
     const suffix = String(Date.now()).slice(-3);
+    setEditingProblemId(null);
     setPCode(`CUST-${suffix}`);
-    setPTitle(SAMPLE_CUSTOM_TEMPLATE.title);
+    setPTitle(`${SAMPLE_CUSTOM_TEMPLATE.title} #${suffix}`);
     setPSubject(SAMPLE_CUSTOM_TEMPLATE.subject);
     setPDifficulty(SAMPLE_CUSTOM_TEMPLATE.difficulty);
+    setPStatus('published');
+    setPChangeSummary('Initial verified challenge');
     setPStatement(SAMPLE_CUSTOM_TEMPLATE.statement);
     setPMethodName(SAMPLE_CUSTOM_TEMPLATE.methodName);
     setPParamsJson(JSON.stringify(SAMPLE_CUSTOM_TEMPLATE.params));
@@ -420,6 +513,27 @@ export function StaffStudioView({
     setPPublicJson(JSON.stringify(SAMPLE_CUSTOM_TEMPLATE.publicTestCases, null, 2));
     setPHiddenJson(JSON.stringify(SAMPLE_CUSTOM_TEMPLATE.hiddenTestCases, null, 2));
     setPRefSolution(SAMPLE_CUSTOM_TEMPLATE.referenceSolution);
+    soundEngine.playClick();
+  };
+
+  const handleLoadForEdit = (cp) => {
+    setEditingProblemId(cp.id);
+    setPCode(cp.code || '');
+    setPTitle(cp.title || '');
+    setPSubject(cp.subject || ALL_DSA_SUBJECTS[0]);
+    setPDifficulty(cp.difficulty || 'Medium');
+    setPStatus(cp.status || (cp.isPublished ? 'published' : 'draft'));
+    setPChangeSummary('');
+    setPStatement(cp.statement || '');
+    setPMethodName(cp.methodName || '');
+    setPParamsJson(JSON.stringify(cp.params || []));
+    setPReturnType(cp.returnType || 'int');
+    setPTimeComplex(cp.timeComplexity || 'O(n)');
+    setPSpaceComplex(cp.spaceComplexity || 'O(n)');
+    setPExamplesJson(JSON.stringify(cp.examples || [], null, 2));
+    setPPublicJson(JSON.stringify(cp.publicTestCases || [], null, 2));
+    setPHiddenJson(JSON.stringify(cp.hiddenTestCases || [], null, 2));
+    setPRefSolution(cp.referenceSolution || '');
     soundEngine.playClick();
   };
 
@@ -435,6 +549,9 @@ export function StaffStudioView({
         subject: pSubject,
         topics: [pSubject],
         difficulty: pDifficulty,
+        status: pStatus,
+        isPublished: pStatus === 'published',
+        changeSummary: pChangeSummary.trim() || undefined,
         statement: pStatement.trim(),
         methodName: pMethodName.trim(),
         params: JSON.parse(pParamsJson),
@@ -446,8 +563,17 @@ export function StaffStudioView({
         hiddenTestCases: JSON.parse(pHiddenJson),
         referenceSolution: pRefSolution,
       };
-      await createStaffProblem(payload);
-      setStudioNotice(`Verified & published custom problem ${payload.code}!`);
+      if (editingProblemId) {
+        const res = await updateStaffProblem(editingProblemId, payload);
+        setStudioNotice(
+          `Updated ${payload.code} to v${res?.problem?.version || '?'} (${pStatus})!`
+        );
+        resetProblemForm();
+      } else {
+        await createStaffProblem(payload);
+        setStudioNotice(`Saved problem ${payload.code} (${pStatus})!`);
+        resetProblemForm();
+      }
       soundEngine.playVictoryFanfare();
       await loadStaffProblemManager();
       if (onProblemsChanged) await onProblemsChanged();
@@ -461,7 +587,11 @@ export function StaffStudioView({
   const handleTogglePublish = async (cp) => {
     setStudioError(null);
     try {
-      await updateStaffProblem(cp.id, { isPublished: !cp.isPublished });
+      const nextPub = !cp.isPublished;
+      await updateStaffProblem(cp.id, {
+        isPublished: nextPub,
+        status: nextPub ? 'published' : 'draft',
+      });
       await loadStaffProblemManager();
       if (onProblemsChanged) await onProblemsChanged();
     } catch (err) {
@@ -473,6 +603,7 @@ export function StaffStudioView({
     setStudioError(null);
     try {
       await deleteStaffProblem(id);
+      if (editingProblemId === id) resetProblemForm();
       setStudioNotice('Deleted custom problem.');
       await loadStaffProblemManager();
       if (onProblemsChanged) await onProblemsChanged();
@@ -481,15 +612,50 @@ export function StaffStudioView({
     }
   };
 
+  const handleOpenVersionHistory = async (cp) => {
+    setVersionModalProblem(cp);
+    setLoadingVersions(true);
+    setStudioError(null);
+    try {
+      const res = await fetchProblemVersions(cp.id);
+      setVersionHistory(res.versions || []);
+    } catch (err) {
+      setStudioError(err instanceof Error ? err.message : 'Failed to load version history.');
+      setVersionHistory([]);
+    } finally {
+      setLoadingVersions(false);
+    }
+  };
+
+  const handleRollbackVersion = async (problemId, version) => {
+    setRollingBackVersion(version);
+    setStudioError(null);
+    try {
+      await rollbackProblemVersion(problemId, version);
+      setStudioNotice(`Rolled back problem to v${version}.`);
+      soundEngine.playVictoryFanfare();
+      const res = await fetchProblemVersions(problemId);
+      setVersionHistory(res.versions || []);
+      await loadStaffProblemManager();
+      if (onProblemsChanged) await onProblemsChanged();
+    } catch (err) {
+      setStudioError(err instanceof Error ? err.message : 'Rollback failed.');
+    } finally {
+      setRollingBackVersion(null);
+    }
+  };
+
   const handleBulkImport = async (e) => {
     e.preventDefault();
     setStudioError(null);
     setStudioNotice(null);
+    setBulkReport(null);
     setImportingBulk(true);
     try {
       const parsed = JSON.parse(bulkJsonText);
       const list = Array.isArray(parsed) ? parsed : [parsed];
       const res = await importStaffProblems(list);
+      setBulkReport(res);
       const importedCount = res.importedCount ?? res.createdCount ?? 0;
       const failedCount = res.failedCount ?? res.errorCount ?? 0;
       setStudioNotice(
@@ -832,6 +998,41 @@ export function StaffStudioView({
               </div>
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+              <div>
+                <label className="block text-xs font-semibold text-[#E9D5FF] mb-1.5">
+                  Scheduled Start (optional)
+                </label>
+                <input
+                  type="datetime-local"
+                  value={contestStartTime}
+                  onChange={(e) => setContestStartTime(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs font-mono text-white focus:outline-none focus:border-[#22D3EE]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#E9D5FF] mb-1.5">
+                  Contest Notes
+                </label>
+                <input
+                  type="text"
+                  value={contestDescription}
+                  onChange={(e) => setContestDescription(e.target.value)}
+                  placeholder="Competitive track..."
+                  className="w-full px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs text-white focus:outline-none focus:border-[#22D3EE]"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-xs text-[#E9D5FF] py-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={contestRatingEnabled}
+                  onChange={(e) => setContestRatingEnabled(e.target.checked)}
+                  className="rounded border-[#322764] bg-[#0E0B1E]"
+                />
+                <span>Rated Competitive ELO</span>
+              </label>
+            </div>
+
             <div>
               <div className="text-xs font-semibold text-[#E9D5FF] mb-2">Assign Student Squads</div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -966,7 +1167,7 @@ export function StaffStudioView({
             </form>
 
             <div className="rounded-2xl border border-[#2E235C] bg-[#161130] p-5 space-y-3">
-              <div className="text-sm font-bold text-white">Active Invite Codes</div>
+              <div className="text-sm font-bold text-white">Active & Scheduled Contests</div>
               <div className="space-y-2.5">
                 {contests.map((c) => (
                   <div
@@ -975,20 +1176,33 @@ export function StaffStudioView({
                   >
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-white truncate">{c.title}</div>
-                      <div className="text-[11px] font-mono text-[#FACC15]">{c.joinCode}</div>
+                      <div className="text-[11px] font-mono text-[#FACC15]">
+                        {c.joinCode} · <span className="text-[#22D3EE]">{c.status}</span>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(c.joinCode)}
-                      className="p-2 rounded-lg bg-[#161130] border border-[#322764] text-[#22D3EE] hover:text-white shrink-0"
-                      aria-label={`Copy ${c.joinCode}`}
-                    >
-                      {copiedCode === c.joinCode ? (
-                        <Check className="w-3.5 h-3.5 text-[#34D399]" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {c.ratingEnabled && !c.ratingFinalizedAt && !c.id.startsWith('contest-titan') && (
+                        <button
+                          type="button"
+                          onClick={() => handleFinalizeContestFromStudio(c.id)}
+                          className="px-2 py-1 rounded-lg bg-[#161130] border border-[#FACC15]/50 text-[10px] font-mono text-[#FACC15] hover:bg-[#422006]/50"
+                        >
+                          Finalize ELO
+                        </button>
                       )}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(c.joinCode)}
+                        className="p-2 rounded-lg bg-[#161130] border border-[#322764] text-[#22D3EE] hover:text-white shrink-0"
+                        aria-label={`Copy ${c.joinCode}`}
+                      >
+                        {copiedCode === c.joinCode ? (
+                          <Check className="w-3.5 h-3.5 text-[#34D399]" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -998,328 +1212,728 @@ export function StaffStudioView({
       )}
 
       {activeTab === 'problems' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <form
-            onSubmit={handleCreateProblem}
-            className="lg:col-span-7 rounded-2xl border border-[#2E235C] bg-[#161130] p-5 space-y-4"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm font-bold text-white">
-                Create Verified Custom Problem
-              </div>
-              <button
-                type="button"
-                onClick={loadSampleTemplate}
-                className="px-3 py-1.5 rounded-lg bg-[#0E0B1E] border border-[#22D3EE] text-xs font-mono text-[#22D3EE] hover:bg-[#22D3EE]/15"
-              >
-                Load Sample Template
-              </button>
-            </div>
-            <p className="text-xs text-[#A78BFA]">
-              Every custom problem’s Python reference solution is executed and verified against all
-              public and hidden test cases server-side before saving.
-            </p>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <input
-                type="text"
-                value={pCode}
-                onChange={(e) => setPCode(e.target.value)}
-                required
-                placeholder="Code (e.g. CUST-101)"
-                className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs font-mono text-white"
-              />
-              <input
-                type="text"
-                value={pTitle}
-                onChange={(e) => setPTitle(e.target.value)}
-                required
-                placeholder="Problem Title"
-                className="sm:col-span-2 px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs text-white"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <select
-                value={pSubject}
-                onChange={(e) => setPSubject(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs text-white"
-              >
-                {ALL_DSA_SUBJECTS.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={pDifficulty}
-                onChange={(e) => setPDifficulty(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs text-white"
-              >
-                <option value="Easy">Easy</option>
-                <option value="Medium">Medium</option>
-                <option value="Hard">Hard</option>
-              </select>
-              <input
-                type="text"
-                value={pMethodName}
-                onChange={(e) => setPMethodName(e.target.value)}
-                required
-                placeholder="Method (e.g. solve)"
-                className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs font-mono text-white"
-              />
-            </div>
-
-            <textarea
-              value={pStatement}
-              onChange={(e) => setPStatement(e.target.value)}
-              required
-              rows={3}
-              placeholder="Original problem statement (min 20 characters)..."
-              className="w-full px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs text-white"
-            />
-
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <input
-                type="text"
-                value={pReturnType}
-                onChange={(e) => setPReturnType(e.target.value)}
-                placeholder="Return (int, int[])"
-                className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs font-mono text-white"
-              />
-              <input
-                type="text"
-                value={pTimeComplex}
-                onChange={(e) => setPTimeComplex(e.target.value)}
-                placeholder="Time e.g. O(n)"
-                className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs font-mono text-white"
-              />
-              <input
-                type="text"
-                value={pSpaceComplex}
-                onChange={(e) => setPSpaceComplex(e.target.value)}
-                placeholder="Space e.g. O(n)"
-                className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs font-mono text-white"
-              />
-              <input
-                type="text"
-                value={pParamsJson}
-                onChange={(e) => setPParamsJson(e.target.value)}
-                placeholder='[{"name":"nums","type":"int[]"}]'
-                className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs font-mono text-white"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-[11px] font-mono text-[#A78BFA] mb-1">Examples JSON (&ge;2)</label>
-                <textarea
-                  value={pExamplesJson}
-                  onChange={(e) => setPExamplesJson(e.target.value)}
-                  rows={4}
-                  className="w-full p-2.5 rounded-xl bg-[#0E0B1E] border border-[#322764] text-[11px] font-mono text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-mono text-[#34D399] mb-1">Public Cases JSON (&ge;3)</label>
-                <textarea
-                  value={pPublicJson}
-                  onChange={(e) => setPPublicJson(e.target.value)}
-                  rows={4}
-                  className="w-full p-2.5 rounded-xl bg-[#0E0B1E] border border-[#322764] text-[11px] font-mono text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-mono text-[#F43F8E] mb-1">Hidden Cases JSON (&ge;3)</label>
-                <textarea
-                  value={pHiddenJson}
-                  onChange={(e) => setPHiddenJson(e.target.value)}
-                  rows={4}
-                  className="w-full p-2.5 rounded-xl bg-[#0E0B1E] border border-[#322764] text-[11px] font-mono text-white"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-mono text-[#FACC15] mb-1">
-                Verified Python Reference Solution
-              </label>
-              <textarea
-                value={pRefSolution}
-                onChange={(e) => setPRefSolution(e.target.value)}
-                required
-                rows={4}
-                placeholder="class Solution:\n    def solve(self, ...):"
-                className="w-full p-2.5 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs font-mono text-white"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={savingProblem}
-              className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#10B981] to-[#22D3EE] text-[#052E16] font-bold text-xs disabled:opacity-60 arcade-press"
-            >
-              {savingProblem ? 'Verifying & Saving...' : 'Verify Reference Solution & Publish Problem'}
-            </button>
-          </form>
-
-          <div className="lg:col-span-5 space-y-5">
-            {/* Bulk JSON Import */}
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <form
-              onSubmit={handleBulkImport}
-              className="rounded-2xl border border-[#2E235C] bg-[#161130] p-5 space-y-3"
+              onSubmit={handleCreateProblem}
+              className="lg:col-span-7 rounded-2xl border border-[#2E235C] bg-[#161130] p-5 space-y-4"
             >
-              <div className="flex items-center gap-2 text-sm font-bold text-white">
-                <Upload className="w-4 h-4 text-[#22D3EE]" />
-                <span>Bulk JSON Problem Import</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-bold text-white">
+                  {editingProblemId
+                    ? `Editing Problem (${pCode || editingProblemId})`
+                    : 'Create Verified Custom Problem'}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowProblemPreview((v) => !v)}
+                    className="px-3 py-1.5 rounded-lg bg-[#0E0B1E] border border-[#3B2E70] text-xs font-mono text-[#C4B5FD] hover:text-white inline-flex items-center gap-1"
+                  >
+                    <Eye className="w-3.5 h-3.5 text-[#22D3EE]" />
+                    <span>{showProblemPreview ? 'Hide Preview' : 'Preview'}</span>
+                  </button>
+                  {editingProblemId && (
+                    <button
+                      type="button"
+                      onClick={resetProblemForm}
+                      className="px-3 py-1.5 rounded-lg bg-[#4C0519]/60 border border-[#F43F8E]/60 text-xs font-mono text-[#FECDD3]"
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={loadSampleTemplate}
+                    className="px-3 py-1.5 rounded-lg bg-[#0E0B1E] border border-[#22D3EE] text-xs font-mono text-[#22D3EE] hover:bg-[#22D3EE]/15"
+                  >
+                    Load Sample Template
+                  </button>
+                </div>
               </div>
+              <p className="text-xs text-[#A78BFA]">
+                Published problems run the Python reference solution against all public and hidden test
+                cases server-side and record immutable version history snapshots.
+              </p>
+
+              {showProblemPreview && (
+                <div className="rounded-xl border border-[#22D3EE]/50 bg-[#0E0B1E] p-4 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-white text-sm">
+                      <span className="font-mono text-[#22D3EE] mr-2">{pCode || 'CODE'}</span>
+                      {pTitle || 'Untitled Problem'}
+                    </span>
+                    <span className="font-mono text-[#FACC15]">
+                      {pDifficulty} · {pSubject} · {pTimeComplex}/{pSpaceComplex}
+                    </span>
+                  </div>
+                  <p className="text-[#CBD5E1] leading-relaxed">
+                    {pStatement || 'No problem statement entered yet.'}
+                  </p>
+                  <div className="font-mono text-[11px] text-[#34D399]">
+                    Signature: {pMethodName || 'solve'} ({pParamsJson}) -&gt; {pReturnType}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <input
+                  type="text"
+                  value={pCode}
+                  onChange={(e) => setPCode(e.target.value)}
+                  required
+                  placeholder="Code (e.g. CUST-101)"
+                  className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs font-mono text-white"
+                />
+                <input
+                  type="text"
+                  value={pTitle}
+                  onChange={(e) => setPTitle(e.target.value)}
+                  required
+                  placeholder="Problem Title"
+                  className="sm:col-span-2 px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs text-white"
+                />
+                <select
+                  value={pStatus}
+                  onChange={(e) => setPStatus(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs font-mono text-white"
+                >
+                  <option value="published">Published</option>
+                  <option value="draft">Draft</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <select
+                  value={pSubject}
+                  onChange={(e) => setPSubject(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs text-white"
+                >
+                  {ALL_DSA_SUBJECTS.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={pDifficulty}
+                  onChange={(e) => setPDifficulty(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs text-white"
+                >
+                  <option value="Easy">Easy</option>
+                  <option value="Medium">Medium</option>
+                  <option value="Hard">Hard</option>
+                </select>
+                <input
+                  type="text"
+                  value={pMethodName}
+                  onChange={(e) => setPMethodName(e.target.value)}
+                  required
+                  placeholder="Method (e.g. solve)"
+                  className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs font-mono text-white"
+                />
+              </div>
+
               <textarea
-                value={bulkJsonText}
-                onChange={(e) => setBulkJsonText(e.target.value)}
-                rows={5}
-                placeholder="Paste a JSON array of problem objects (up to 50)..."
-                className="w-full p-2.5 rounded-xl bg-[#0E0B1E] border border-[#322764] text-[11px] font-mono text-white"
+                value={pStatement}
+                onChange={(e) => setPStatement(e.target.value)}
+                required
+                rows={3}
+                placeholder="Original problem statement (min 20 characters)..."
+                className="w-full px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs text-white"
               />
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <input
+                  type="text"
+                  value={pReturnType}
+                  onChange={(e) => setPReturnType(e.target.value)}
+                  placeholder="Return (int, int[])"
+                  className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs font-mono text-white"
+                />
+                <input
+                  type="text"
+                  value={pTimeComplex}
+                  onChange={(e) => setPTimeComplex(e.target.value)}
+                  placeholder="Time e.g. O(n)"
+                  className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs font-mono text-white"
+                />
+                <input
+                  type="text"
+                  value={pSpaceComplex}
+                  onChange={(e) => setPSpaceComplex(e.target.value)}
+                  placeholder="Space e.g. O(n)"
+                  className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs font-mono text-white"
+                />
+                <input
+                  type="text"
+                  value={pParamsJson}
+                  onChange={(e) => setPParamsJson(e.target.value)}
+                  placeholder='[{"name":"nums","type":"int[]"}]'
+                  className="px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs font-mono text-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-mono text-[#A78BFA] mb-1">Examples JSON (&ge;2)</label>
+                  <textarea
+                    value={pExamplesJson}
+                    onChange={(e) => setPExamplesJson(e.target.value)}
+                    rows={4}
+                    className="w-full p-2.5 rounded-xl bg-[#0E0B1E] border border-[#322764] text-[11px] font-mono text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-mono text-[#34D399] mb-1">Public Cases JSON (&ge;3)</label>
+                  <textarea
+                    value={pPublicJson}
+                    onChange={(e) => setPPublicJson(e.target.value)}
+                    rows={4}
+                    className="w-full p-2.5 rounded-xl bg-[#0E0B1E] border border-[#322764] text-[11px] font-mono text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-mono text-[#F43F8E] mb-1">Hidden Cases JSON (&ge;3)</label>
+                  <textarea
+                    value={pHiddenJson}
+                    onChange={(e) => setPHiddenJson(e.target.value)}
+                    rows={4}
+                    className="w-full p-2.5 rounded-xl bg-[#0E0B1E] border border-[#322764] text-[11px] font-mono text-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-mono text-[#FACC15] mb-1">
+                  Verified Python Reference Solution
+                </label>
+                <textarea
+                  value={pRefSolution}
+                  onChange={(e) => setPRefSolution(e.target.value)}
+                  required
+                  rows={4}
+                  placeholder="class Solution:\n    def solve(self, ...):"
+                  className="w-full p-2.5 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs font-mono text-white"
+                />
+              </div>
+
+              <input
+                type="text"
+                value={pChangeSummary}
+                onChange={(e) => setPChangeSummary(e.target.value)}
+                placeholder="Version change summary (optional)..."
+                className="w-full px-3 py-2 rounded-xl bg-[#0E0B1E] border border-[#322764] text-xs text-white"
+              />
+
               <button
                 type="submit"
-                disabled={importingBulk || !bulkJsonText.trim()}
-                className="w-full py-2 rounded-xl bg-[#22D3EE] text-[#0E0B1E] text-xs font-bold disabled:opacity-50 arcade-press"
+                disabled={savingProblem}
+                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#10B981] to-[#22D3EE] text-[#052E16] font-bold text-xs disabled:opacity-60 arcade-press"
               >
-                {importingBulk ? 'Validating & Importing...' : 'Validate & Bulk Import'}
+                {savingProblem
+                  ? 'Verifying & Saving...'
+                  : editingProblemId
+                  ? `Save New Version (${pStatus})`
+                  : `Save & Verify Problem (${pStatus})`}
               </button>
             </form>
 
-            {/* Existing Custom Problems */}
-            <div className="rounded-2xl border border-[#2E235C] bg-[#161130] p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="text-sm font-bold text-white">Custom Staff Problems</div>
-                <span className="text-xs font-mono text-[#A78BFA] tabular-nums">
-                  {staffCustomProblems.length} custom
-                </span>
-              </div>
-              {loadingProblems ? (
-                <div className="py-6 text-center text-xs text-[#94A3B8]">Loading custom bank...</div>
-              ) : staffCustomProblems.length === 0 ? (
-                <div className="py-6 text-center text-xs text-[#94A3B8]">
-                  No custom staff problems yet. Use the form or bulk importer to add one!
+            <div className="lg:col-span-5 space-y-5">
+              {/* Bulk JSON Import */}
+              <form
+                onSubmit={handleBulkImport}
+                className="rounded-2xl border border-[#2E235C] bg-[#161130] p-5 space-y-3"
+              >
+                <div className="flex items-center gap-2 text-sm font-bold text-white">
+                  <Upload className="w-4 h-4 text-[#22D3EE]" />
+                  <span>Bulk JSON Problem Import</span>
                 </div>
-              ) : (
-                <div className="space-y-2 max-h-72 overflow-y-auto">
-                  {staffCustomProblems.map((cp) => (
-                    <div
-                      key={cp.id}
-                      className="p-3 rounded-xl bg-[#0E0B1E] border border-[#251C4D] flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-semibold text-white truncate">
-                          <span className="font-mono text-[#22D3EE] mr-1.5">{cp.code}</span>
-                          {cp.title}
-                        </div>
-                        <div className="text-[11px] font-mono text-[#94A3B8]">
-                          {cp.difficulty} · {cp.subject} · {cp.isPublished ? 'Published' : 'Hidden'}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleTogglePublish(cp)}
-                          title={cp.isPublished ? 'Unpublish' : 'Publish'}
-                          className="p-1.5 rounded-lg bg-[#161130] border border-[#322764] text-[#C4B5FD] hover:text-white"
-                        >
-                          {cp.isPublished ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteCustomProblem(cp.id)}
-                          title="Delete custom problem"
-                          className="p-1.5 rounded-lg bg-[#161130] border border-[#322764] text-[#F43F8E] hover:bg-[#4C0519]"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                <textarea
+                  value={bulkJsonText}
+                  onChange={(e) => setBulkJsonText(e.target.value)}
+                  rows={5}
+                  placeholder="Paste a JSON array of problem objects (up to 50)..."
+                  className="w-full p-2.5 rounded-xl bg-[#0E0B1E] border border-[#322764] text-[11px] font-mono text-white"
+                />
+                <button
+                  type="submit"
+                  disabled={importingBulk || !bulkJsonText.trim()}
+                  className="w-full py-2 rounded-xl bg-[#22D3EE] text-[#0E0B1E] text-xs font-bold disabled:opacity-50 arcade-press"
+                >
+                  {importingBulk ? 'Validating & Importing...' : 'Validate & Bulk Import'}
+                </button>
+
+                {bulkReport && (
+                  <div className="rounded-xl bg-[#0E0B1E] border border-[#251C4D] p-3 text-[11px] font-mono space-y-1.5">
+                    <div className="text-[#34D399]">
+                      Imported: {bulkReport.importedCount} · Rejected: {bulkReport.failedCount}
                     </div>
-                  ))}
+                    {(bulkReport.failed || []).map((f, idx) => (
+                      <div key={idx} className="text-[#FDA4AF]">
+                        #{f.index + 1} ({f.title}): {f.error}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </form>
+
+              {/* Existing Custom Problems */}
+              <div className="rounded-2xl border border-[#2E235C] bg-[#161130] p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="text-sm font-bold text-white">Custom Staff Problems</div>
+                  <span className="text-xs font-mono text-[#A78BFA] tabular-nums">
+                    {staffCustomProblems.length} custom
+                  </span>
                 </div>
-              )}
+                {loadingProblems ? (
+                  <div className="py-6 text-center text-xs text-[#94A3B8]">Loading custom bank...</div>
+                ) : staffCustomProblems.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-[#94A3B8]">
+                    No custom staff problems yet. Use the form or bulk importer to add one!
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-80 overflow-y-auto">
+                    {staffCustomProblems.map((cp) => (
+                      <div
+                        key={cp.id}
+                        className="p-3 rounded-xl bg-[#0E0B1E] border border-[#251C4D] flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-white truncate">
+                            <span className="font-mono text-[#22D3EE] mr-1.5">{cp.code}</span>
+                            {cp.title}
+                          </div>
+                          <div className="text-[11px] font-mono text-[#94A3B8] flex flex-wrap items-center gap-1.5 mt-0.5">
+                            <span>{cp.difficulty}</span>
+                            <span>·</span>
+                            <span className={cp.isPublished ? 'text-[#34D399]' : 'text-[#FACC15]'}>
+                              {cp.isPublished ? 'Published' : 'Draft'}
+                            </span>
+                            <span>·</span>
+                            <span>v{cp.version || 1}</span>
+                            <span>·</span>
+                            <span
+                              className={
+                                cp.qualityStatus === 'verified' ? 'text-[#34D399]' : 'text-[#F43F8E]'
+                              }
+                            >
+                              {cp.qualityStatus || 'verified'}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleLoadForEdit(cp)}
+                            title="Edit problem"
+                            className="p-1.5 rounded-lg bg-[#161130] border border-[#322764] text-[#22D3EE] hover:text-white"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenVersionHistory(cp)}
+                            title="Version history & rollback"
+                            className="p-1.5 rounded-lg bg-[#161130] border border-[#322764] text-[#FACC15] hover:text-white"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePublish(cp)}
+                            title={cp.isPublished ? 'Move to Draft' : 'Publish'}
+                            className="p-1.5 rounded-lg bg-[#161130] border border-[#322764] text-[#C4B5FD] hover:text-white"
+                          >
+                            {cp.isPublished ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCustomProblem(cp.id)}
+                            title="Delete custom problem"
+                            className="p-1.5 rounded-lg bg-[#161130] border border-[#322764] text-[#F43F8E] hover:bg-[#4C0519]"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
+
+          {/* Version History Modal */}
+          {versionModalProblem && (
+            <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="w-full max-w-2xl max-h-[82vh] rounded-2xl border-2 border-[#3B2E70] bg-[#140F2D] overflow-hidden flex flex-col">
+                <div className="px-5 py-3.5 border-b border-[#2E235C] bg-[#1B143B] flex items-center justify-between">
+                  <div>
+                    <div className="text-[11px] font-mono text-[#FACC15]">PROBLEM VERSION HISTORY</div>
+                    <h3 className="text-sm font-bold text-white">
+                      {versionModalProblem.code} — {versionModalProblem.title}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setVersionModalProblem(null)}
+                    className="p-1.5 rounded-lg bg-[#0E0B1E] border border-[#322764] text-[#C4B5FD]"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="p-5 overflow-y-auto space-y-2.5 text-xs font-mono">
+                  {loadingVersions ? (
+                    <div className="py-6 text-center text-[#A78BFA]">Loading version history...</div>
+                  ) : versionHistory.length === 0 ? (
+                    <div className="py-6 text-center text-[#94A3B8]">
+                      No historical versions recorded for this problem yet.
+                    </div>
+                  ) : (
+                    versionHistory.map((v) => (
+                      <div
+                        key={v.id}
+                        className="p-3 rounded-xl bg-[#0E0B1E] border border-[#251C4D] flex items-center justify-between gap-3"
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="text-white font-bold">
+                            v{v.version} ·{' '}
+                            <span className={v.status === 'published' ? 'text-[#34D399]' : 'text-[#FACC15]'}>
+                              {v.status}
+                            </span>{' '}
+                            · <span className="text-[#22D3EE]">{v.qualityStatus}</span>
+                          </div>
+                          <div className="text-[#A78BFA] truncate">{v.changeSummary}</div>
+                          <div className="text-[10px] text-[#64748B]">
+                            {String(v.createdAt).slice(0, 19).replace('T', ' ')} UTC
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={rollingBackVersion === v.version}
+                          onClick={() => handleRollbackVersion(versionModalProblem.id, v.version)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#161130] border border-[#22D3EE]/60 text-[#22D3EE] hover:bg-[#22D3EE]/15 shrink-0 disabled:opacity-50"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>{rollingBackVersion === v.version ? 'Restoring...' : 'Restore'}</span>
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
       {activeTab === 'analytics' && (
         <div className="space-y-6">
-          {/* Live Telemetry Overview */}
+          {/* Live Platform Intelligence Overview */}
           {loadingAnalytics ? (
             <div className="rounded-2xl border border-[#2E235C] bg-[#161130] p-6 text-center text-xs font-mono text-[#A78BFA]">
-              Loading telemetry...
+              Loading platform intelligence...
             </div>
           ) : analyticsData?.overview ? (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="space-y-5">
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
                 <div className="rounded-xl border border-[#2E235C] bg-[#161130] p-4">
-                  <div className="text-xs font-mono text-[#94A3B8]">Total Users / Active Today</div>
+                  <div className="text-xs font-mono text-[#94A3B8]">Active Users (24h / 7d)</div>
                   <div className="font-arcade text-lg text-white mt-1 tabular-nums">
-                    {analyticsData.overview.totalUsers} / {analyticsData.overview.activeTodayCount}
+                    {analyticsData.overview.activeTodayCount} / {analyticsData.overview.activeWeekCount ?? analyticsData.overview.activeTodayCount}
+                  </div>
+                  <div className="text-[11px] font-mono text-[#A78BFA] mt-0.5">
+                    {analyticsData.overview.totalUsers} total accounts
                   </div>
                 </div>
                 <div className="rounded-xl border border-[#2E235C] bg-[#161130] p-4">
-                  <div className="text-xs font-mono text-[#94A3B8]">Acceptance Rate</div>
+                  <div className="text-xs font-mono text-[#94A3B8]">Submissions & Acceptance</div>
                   <div className="font-arcade text-lg text-[#34D399] mt-1 tabular-nums">
-                    {analyticsData.overview.acceptanceRate}% ({analyticsData.overview.acceptedSubmissions}/{analyticsData.overview.totalSubmissions})
+                    {analyticsData.overview.acceptanceRate}%
+                  </div>
+                  <div className="text-[11px] font-mono text-[#A78BFA] mt-0.5">
+                    {analyticsData.overview.acceptedSubmissions}/{analyticsData.overview.totalSubmissions} accepted
                   </div>
                 </div>
                 <div className="rounded-xl border border-[#2E235C] bg-[#161130] p-4">
-                  <div className="text-xs font-mono text-[#94A3B8]">Verified Game Runs</div>
+                  <div className="text-xs font-mono text-[#94A3B8]">Contests & Participation</div>
                   <div className="font-arcade text-lg text-[#22D3EE] mt-1 tabular-nums">
-                    {analyticsData.overview.totalGameRuns}
+                    {analyticsData.overview.totalContestParticipants ?? 0}
+                  </div>
+                  <div className="text-[11px] font-mono text-[#A78BFA] mt-0.5">
+                    {analyticsData.overview.totalContests ?? contests.length} DB contests
                   </div>
                 </div>
                 <div className="rounded-xl border border-[#2E235C] bg-[#161130] p-4">
-                  <div className="text-xs font-mono text-[#94A3B8]">Catalog Size</div>
-                  <div className="font-arcade text-lg text-[#FACC15] mt-1 tabular-nums">
-                    {analyticsData.overview.totalCatalogProblems} Problems
+                  <div className="text-xs font-mono text-[#94A3B8]">Judge Error Rate</div>
+                  <div
+                    className={`font-arcade text-lg mt-1 tabular-nums ${
+                      (analyticsData.platformHealth?.judge?.errorRatePct || 0) > 5
+                        ? 'text-[#F43F8E]'
+                        : 'text-[#34D399]'
+                    }`}
+                  >
+                    {analyticsData.platformHealth?.judge?.errorRatePct ?? 0}%
+                  </div>
+                  <div className="text-[11px] font-mono text-[#A78BFA] mt-0.5">
+                    Avg exec {analyticsData.platformHealth?.judge?.avgExecMs ?? 0} ms
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[#2E235C] bg-[#161130] p-4">
+                  <div className="text-xs font-mono text-[#94A3B8]">DB & Platform Health</div>
+                  <div
+                    className={`font-arcade text-lg mt-1 flex items-center gap-1.5 ${
+                      analyticsData.platformHealth?.database?.ok ? 'text-[#34D399]' : 'text-[#F43F8E]'
+                    }`}
+                  >
+                    {analyticsData.platformHealth?.database?.ok ? (
+                      <CheckCircle2 className="w-4 h-4" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4" />
+                    )}
+                    <span>{analyticsData.platformHealth?.status?.toUpperCase() || 'HEALTHY'}</span>
+                  </div>
+                  <div className="text-[11px] font-mono text-[#A78BFA] mt-0.5 tabular-nums">
+                    {analyticsData.platformHealth?.database?.latencyMs ?? 0}ms ping ·{' '}
+                    {analyticsData.platformHealth?.database?.mode}
                   </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div className="rounded-2xl border border-[#2E235C] bg-[#161130] p-5 space-y-3">
-                  <div className="text-sm font-bold text-white">Language & Mode Telemetry</div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono tabular-nums">
+              {/* Daily / Weekly Activity + Language / Difficulty Breakdown */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div className="lg:col-span-7 rounded-2xl border border-[#2E235C] bg-[#161130] p-5 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div className="text-sm font-bold text-white">14-Day Daily Activity</div>
+                    <span className="text-xs font-mono text-[#22D3EE]">
+                      {analyticsData.overview.totalCatalogProblems} Challenges (E:
+                      {analyticsData.overview.catalogByDifficulty?.Easy} · M:
+                      {analyticsData.overview.catalogByDifficulty?.Medium} · H:
+                      {analyticsData.overview.catalogByDifficulty?.Hard})
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-14 gap-1.5 items-end h-28 pt-3">
+                    {(analyticsData.dailyActivity || []).map((d) => {
+                      const maxVal = Math.max(
+                        1,
+                        ...(analyticsData.dailyActivity || []).map((x) => x.total || 0)
+                      );
+                      const pct = Math.max(8, Math.round(((d.total || 0) / maxVal) * 100));
+                      return (
+                        <div
+                          key={d.date}
+                          title={`${d.date}: ${d.accepted}/${d.total} accepted`}
+                          className="flex flex-col items-center justify-end h-full gap-1"
+                        >
+                          <div
+                            className="w-full rounded-t bg-gradient-to-t from-[#8B5CF6] to-[#22D3EE]"
+                            style={{ height: `${pct}%` }}
+                          />
+                          <span className="text-[9px] font-mono text-[#7C6FAD]">
+                            {d.date.slice(8)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="lg:col-span-5 rounded-2xl border border-[#2E235C] bg-[#161130] p-5 space-y-3">
+                  <div className="text-sm font-bold text-white">Language & Mode Usage</div>
+                  <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums">
                     {Object.entries(analyticsData.languageCounts || {}).map(([lang, count]) => (
-                      <div key={lang} className="p-2.5 rounded-lg bg-[#0E0B1E] border border-[#251C4D]">
-                        <div className="text-[#A78BFA] uppercase">{lang}</div>
-                        <div className="text-base font-bold text-white">{count}</div>
+                      <div key={lang} className="p-2 rounded-lg bg-[#0E0B1E] border border-[#251C4D]">
+                        <div className="text-[#A78BFA] uppercase text-[10px]">{lang}</div>
+                        <div className="text-sm font-bold text-white">{count}</div>
                       </div>
                     ))}
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs font-mono tabular-nums pt-2">
+                  <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums pt-1">
                     {Object.entries(analyticsData.modeCounts || {}).map(([mode, count]) => (
-                      <div key={mode} className="p-2.5 rounded-lg bg-[#0E0B1E] border border-[#251C4D]">
-                        <div className="text-[#22D3EE] uppercase">{mode.replace('_', ' ')}</div>
-                        <div className="text-base font-bold text-white">{count} runs</div>
+                      <div key={mode} className="p-2 rounded-lg bg-[#0E0B1E] border border-[#251C4D]">
+                        <div className="text-[#22D3EE] uppercase text-[10px] truncate">
+                          {mode.replace('_', ' ')}
+                        </div>
+                        <div className="text-sm font-bold text-white">{count}</div>
                       </div>
                     ))}
                   </div>
                 </div>
+              </div>
+
+              {/* Topic Popularity & Problem Failure Rates */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="rounded-2xl border border-[#2E235C] bg-[#161130] p-5 space-y-3">
+                  <div className="text-sm font-bold text-white">Top Problem Failure Rates</div>
+                  <div className="max-h-60 overflow-y-auto space-y-2 text-xs font-mono tabular-nums">
+                    {(analyticsData.problemFailureRates || []).length === 0 ? (
+                      <div className="text-[#94A3B8]">No submission attempts recorded yet.</div>
+                    ) : (
+                      analyticsData.problemFailureRates.map((pf) => (
+                        <div
+                          key={pf.problemId}
+                          className="p-2.5 rounded-lg bg-[#0E0B1E] border border-[#251C4D] flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0 truncate">
+                            <span className="text-[#22D3EE] mr-1.5">{pf.code}</span>
+                            <span className="text-white font-sans">{pf.title}</span>
+                          </div>
+                          <div className="shrink-0">
+                            <span className="text-[#F43F8E] font-bold">{pf.failureRatePct}% fail</span>{' '}
+                            <span className="text-[#94A3B8]">({pf.attempts} tries)</span>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
 
                 <div className="rounded-2xl border border-[#2E235C] bg-[#161130] p-5 space-y-3">
-                  <div className="text-sm font-bold text-white">Top Performers</div>
-                  <div className="space-y-2 max-h-56 overflow-y-auto text-xs font-mono tabular-nums">
-                    {(analyticsData.topStudents || []).map((st) => (
+                  <div className="text-sm font-bold text-white">Topic Popularity</div>
+                  <div className="max-h-60 overflow-y-auto space-y-2 text-xs font-mono tabular-nums">
+                    {(analyticsData.topicPopularity || []).slice(0, 12).map((tp) => (
                       <div
-                        key={st.userId}
-                        className="p-2.5 rounded-lg bg-[#0E0B1E] border border-[#251C4D] flex items-center justify-between"
+                        key={tp.topic}
+                        className="p-2.5 rounded-lg bg-[#0E0B1E] border border-[#251C4D] flex items-center justify-between gap-2"
                       >
-                        <div>
-                          <span className="text-white font-semibold">{st.fullName}</span>{' '}
-                          <span className="text-[#22D3EE]">@{st.userId}</span>
-                        </div>
-                        <div className="text-[#FACC15]">
-                          {st.xp} XP · {st.solvedCount} solved · Stage {st.currentStage}
-                        </div>
+                        <span className="text-white font-sans truncate">{tp.topic}</span>
+                        <span className="text-[#22D3EE] shrink-0">
+                          {tp.submissions} subs
+                          {tp.acceptanceRatePct !== null ? ` · ${tp.acceptanceRatePct}% AC` : ''}
+                        </span>
                       </div>
                     ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Paginated & Filtered Student-Level Analytics (Authorized Staff Only) */}
+              <div className="rounded-2xl border border-[#2E235C] bg-[#161130] p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-bold text-white">Student Performance Intelligence</div>
+                    <div className="text-[11px] font-mono text-[#A78BFA]">
+                      Paginated SQL aggregation · Authorized Staff Access Only
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <input
+                      type="text"
+                      value={studentSearch}
+                      onChange={(e) => {
+                        setStudentSearch(e.target.value);
+                        setStudentPage(1);
+                        loadStudentsDrilldown({ page: 1, search: e.target.value });
+                      }}
+                      placeholder="Search handle/name..."
+                      className="px-3 py-1.5 rounded-lg bg-[#0E0B1E] border border-[#322764] text-white"
+                    />
+                    <select
+                      value={studentBatchFilter}
+                      onChange={(e) => {
+                        setStudentBatchFilter(e.target.value);
+                        setStudentPage(1);
+                        loadStudentsDrilldown({ page: 1, batch: e.target.value });
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#0E0B1E] border border-[#322764] text-white"
+                    >
+                      <option value="ALL">All Squads</option>
+                      {batches.map((b) => (
+                        <option key={b.id} value={b.name}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={studentSort}
+                      onChange={(e) => {
+                        setStudentSort(e.target.value);
+                        setStudentPage(1);
+                        loadStudentsDrilldown({ page: 1, sort: e.target.value });
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#0E0B1E] border border-[#322764] text-white"
+                    >
+                      <option value="totalScore">Sort: Score</option>
+                      <option value="xp">Sort: XP</option>
+                      <option value="rating">Sort: Rating</option>
+                      <option value="solved">Sort: Solved</option>
+                      <option value="acceptance">Sort: Acceptance %</option>
+                    </select>
+                  </div>
+                </div>
+
+                {loadingStudents ? (
+                  <div className="py-6 text-center text-xs font-mono text-[#A78BFA]">
+                    Loading student records...
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs font-mono">
+                      <thead>
+                        <tr className="border-b border-[#251C4D] text-[#A78BFA]">
+                          <th className="py-2 px-3">Student</th>
+                          <th className="py-2 px-3">Squad</th>
+                          <th className="py-2 px-3 text-right">Rating</th>
+                          <th className="py-2 px-3 text-right">XP</th>
+                          <th className="py-2 px-3 text-right">Solved</th>
+                          <th className="py-2 px-3 text-right">Subs</th>
+                          <th className="py-2 px-3 text-right">AC Rate</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#1D153F] tabular-nums">
+                        {(studentsData.items || []).map((st) => (
+                          <tr key={st.userId} className="hover:bg-[#1B143B]">
+                            <td className="py-2 px-3 text-white font-sans">
+                              <span className="font-semibold">{st.fullName}</span>{' '}
+                              <span className="font-mono text-[#22D3EE]">@{st.userId}</span>
+                            </td>
+                            <td className="py-2 px-3 text-[#C4B5FD]">{st.batchName}</td>
+                            <td className="py-2 px-3 text-right text-[#FACC15]">{st.rating}</td>
+                            <td className="py-2 px-3 text-right text-[#34D399]">{st.xp}</td>
+                            <td className="py-2 px-3 text-right text-white">{st.solvedCount}</td>
+                            <td className="py-2 px-3 text-right text-[#94A3B8]">
+                              {st.acceptedSubmissions}/{st.totalSubmissions}
+                            </td>
+                            <td className="py-2 px-3 text-right text-[#22D3EE]">
+                              {st.acceptanceRatePct !== null ? `${st.acceptanceRatePct}%` : '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between text-xs font-mono text-[#94A3B8]">
+                  <span>
+                    Page {studentsData.page || 1} of {studentsData.totalPages || 1} ({studentsData.totalCount || 0} accounts)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={(studentsData.page || 1) <= 1}
+                      onClick={() => {
+                        const prev = Math.max(1, (studentsData.page || 1) - 1);
+                        setStudentPage(prev);
+                        loadStudentsDrilldown({ page: prev });
+                      }}
+                      className="px-3 py-1 rounded-lg bg-[#0E0B1E] border border-[#322764] disabled:opacity-40"
+                    >
+                      Prev
+                    </button>
+                    <button
+                      type="button"
+                      disabled={(studentsData.page || 1) >= (studentsData.totalPages || 1)}
+                      onClick={() => {
+                        const next = (studentsData.page || 1) + 1;
+                        setStudentPage(next);
+                        loadStudentsDrilldown({ page: next });
+                      }}
+                      className="px-3 py-1 rounded-lg bg-[#0E0B1E] border border-[#322764] disabled:opacity-40"
+                    >
+                      Next
+                    </button>
                   </div>
                 </div>
               </div>

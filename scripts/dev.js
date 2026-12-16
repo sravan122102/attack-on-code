@@ -1,11 +1,28 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 
-const portArg = process.argv.find((arg) => arg.startsWith('--port='));
-const port = portArg ? portArg.split('=')[1] : process.env.PORT || '3000';
+function readFlag(args, flagName, fallback) {
+  const eqPrefix = `${flagName}=`;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg.startsWith(eqPrefix)) {
+      const val = arg.slice(eqPrefix.length).trim();
+      if (val) return val;
+    }
+    if (arg === flagName && i + 1 < args.length) {
+      const val = String(args[i + 1]).trim();
+      if (val && !val.startsWith('-')) return val;
+    }
+  }
+  return fallback;
+}
+
+const argv = process.argv.slice(2);
+const port = readFlag(argv, '--port', readFlag(argv, '-p', process.env.PORT || '3000'));
+const host = readFlag(argv, '--host', readFlag(argv, '-H', '0.0.0.0'));
 const nextBin = path.join(process.cwd(), 'node_modules', '.bin', 'next');
 
-const child = spawn(nextBin, ['dev', '-p', String(port), '-H', '0.0.0.0'], {
+const child = spawn(nextBin, ['dev', '-p', String(port), '-H', String(host)], {
   stdio: 'inherit',
   env: {
     ...process.env,

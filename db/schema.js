@@ -8,6 +8,7 @@ import {
   serial,
   text,
   timestamp,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 export const users = pgTable(
@@ -57,6 +58,7 @@ export const users = pgTable(
     index('users_score_rating_idx').on(table.totalScore, table.rating),
     index('users_xp_idx').on(table.xp),
     index('users_batch_idx').on(table.batchName),
+    index('users_last_active_idx').on(table.lastActiveDate),
   ]
 );
 
@@ -104,9 +106,15 @@ export const batches = pgTable('batches', {
 export const contests = pgTable('contests', {
   id: text('id').primaryKey(),
   title: text('title').notNull(),
+  description: text('description').notNull().default('Competitive DSA arena contest.'),
   joinCode: text('join_code').notNull().unique(),
   status: text('status').notNull().default('Live'),
   durationMinutes: integer('duration_minutes').notNull().default(90),
+  startTime: timestamp('start_time'),
+  endTime: timestamp('end_time'),
+  scoringMode: text('scoring_mode').notNull().default('icpc_time'),
+  ratingEnabled: boolean('rating_enabled').notNull().default(true),
+  ratingFinalizedAt: timestamp('rating_finalized_at'),
   problemIds: jsonb('problem_ids').notNull(),
   assignedBatchIds: jsonb('assigned_batch_ids').notNull().default([]),
   participantCount: integer('participant_count').notNull().default(1),
@@ -116,6 +124,76 @@ export const contests = pgTable('contests', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
+
+export const contestRegistrations = pgTable(
+  'contest_registrations',
+  {
+    id: serial('id').primaryKey(),
+    contestId: text('contest_id')
+      .references(() => contests.id, { onDelete: 'cascade' })
+      .notNull(),
+    userDbId: integer('user_db_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    registeredAt: timestamp('registered_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('contest_reg_unique_idx').on(table.contestId, table.userDbId),
+    index('contest_reg_contest_idx').on(table.contestId),
+  ]
+);
+
+export const contestScores = pgTable(
+  'contest_scores',
+  {
+    id: serial('id').primaryKey(),
+    contestId: text('contest_id')
+      .references(() => contests.id, { onDelete: 'cascade' })
+      .notNull(),
+    userDbId: integer('user_db_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    problemId: text('problem_id').notNull(),
+    bestScore: integer('best_score').notNull().default(0),
+    attempts: integer('attempts').notNull().default(0),
+    wrongAttempts: integer('wrong_attempts').notNull().default(0),
+    accepted: boolean('accepted').notNull().default(false),
+    firstAcceptedAt: timestamp('first_accepted_at'),
+    penaltySec: integer('penalty_sec').notNull().default(0),
+    bestRuntimeMs: integer('best_runtime_ms').notNull().default(0),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('contest_scores_unique_idx').on(table.contestId, table.userDbId, table.problemId),
+    index('contest_scores_contest_user_idx').on(table.contestId, table.userDbId),
+  ]
+);
+
+export const contestParticipants = pgTable(
+  'contest_participants',
+  {
+    id: serial('id').primaryKey(),
+    contestId: text('contest_id')
+      .references(() => contests.id, { onDelete: 'cascade' })
+      .notNull(),
+    userDbId: integer('user_db_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    totalScore: integer('total_score').notNull().default(0),
+    solvedCount: integer('solved_count').notNull().default(0),
+    penaltySec: integer('penalty_sec').notNull().default(0),
+    ratingBefore: integer('rating_before').notNull().default(1200),
+    ratingAfter: integer('rating_after').notNull().default(1200),
+    ratingDelta: integer('rating_delta').notNull().default(0),
+    rank: integer('rank').notNull().default(0),
+    finalizedAt: timestamp('finalized_at'),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('contest_part_unique_idx').on(table.contestId, table.userDbId),
+    index('contest_part_standing_idx').on(table.contestId, table.totalScore, table.penaltySec),
+  ]
+);
 
 export const submissions = pgTable(
   'submissions',
@@ -151,8 +229,10 @@ export const submissions = pgTable(
   },
   (table) => [
     index('submissions_user_created_idx').on(table.userDbId, table.createdAt),
+    index('submissions_user_prob_verdict_idx').on(table.userDbId, table.problemId, table.verdict),
     index('submissions_problem_idx').on(table.problemId),
     index('submissions_contest_idx').on(table.contestId),
+    index('submissions_lang_idx').on(table.language),
   ]
 );
 
@@ -205,6 +285,9 @@ export const customProblems = pgTable(
     hiddenTestCases: jsonb('hidden_test_cases').notNull().default([]),
     referenceSolution: text('reference_solution').notNull(),
     version: integer('version').notNull().default(1),
+    status: text('status').notNull().default('published'),
+    qualityStatus: text('quality_status').notNull().default('verified'),
+    qualityNotes: text('quality_notes').notNull().default(''),
     isPublished: boolean('is_published').notNull().default(true),
     createdByUserId: integer('created_by_user_id').references(() => users.id, {
       onDelete: 'set null',
@@ -212,7 +295,48 @@ export const customProblems = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
-  (table) => [index('custom_problems_diff_subj_idx').on(table.difficulty, table.subject)]
+  (table) => [
+    index('custom_problems_diff_subj_idx').on(table.difficulty, table.subject),
+    index('custom_problems_status_idx').on(table.status, table.isPublished),
+  ]
+);
+
+export const problemVersions = pgTable(
+  'problem_versions',
+  {
+    id: serial('id').primaryKey(),
+    problemId: text('problem_id').notNull(),
+    version: integer('version').notNull(),
+    status: text('status').notNull().default('published'),
+    qualityStatus: text('quality_status').notNull().default('verified'),
+    changeSummary: text('change_summary').notNull().default('Initial snapshot'),
+    snapshotJson: jsonb('snapshot_json').notNull(),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('problem_versions_prob_ver_idx').on(table.problemId, table.version)]
+);
+
+export const activeGameSessions = pgTable(
+  'active_game_sessions',
+  {
+    id: text('id').primaryKey(),
+    userDbId: integer('user_db_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    mode: text('mode').notNull().default('rescue'),
+    stageNumber: integer('stage_number').notNull().default(1),
+    problemId: text('problem_id').notNull(),
+    status: text('status').notNull().default('ACTIVE'),
+    stateJson: jsonb('state_json').notNull().default({}),
+    startedAt: timestamp('started_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+    completedAt: timestamp('completed_at'),
+    expiresAt: timestamp('expires_at').notNull(),
+  },
+  (table) => [index('active_game_sessions_user_status_idx').on(table.userDbId, table.status)]
 );
 
 export const judgeReceipts = pgTable(
@@ -239,7 +363,10 @@ export const judgeReceipts = pgTable(
     expiresAt: timestamp('expires_at').notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [index('judge_receipts_user_idx').on(table.userDbId)]
+  (table) => [
+    index('judge_receipts_user_idx').on(table.userDbId),
+    index('judge_receipts_expires_idx').on(table.expiresAt),
+  ]
 );
 
 export const evaluationJobs = pgTable(
@@ -281,6 +408,7 @@ export const evaluationJobs = pgTable(
   (table) => [
     index('eval_jobs_user_created_idx').on(table.userDbId, table.createdAt),
     index('eval_jobs_status_idx').on(table.status),
+    index('eval_jobs_created_idx').on(table.createdAt),
   ]
 );
 
@@ -291,6 +419,25 @@ export const evaluationResults = pgTable('evaluation_results', {
   payloadJson: jsonb('payload_json').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+export const evaluationAuditLogs = pgTable(
+  'evaluation_audit_logs',
+  {
+    id: serial('id').primaryKey(),
+    jobId: text('job_id'),
+    receiptNonce: text('receipt_nonce'),
+    userDbId: integer('user_db_id').references(() => users.id, { onDelete: 'set null' }),
+    action: text('action').notNull(),
+    verdict: text('verdict'),
+    errorCategory: text('error_category'),
+    metadataJson: jsonb('metadata_json').notNull().default({}),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('eval_audit_created_idx').on(table.createdAt),
+    index('eval_audit_job_idx').on(table.jobId),
+  ]
+);
 
 export const problemEvaluationConfigs = pgTable('problem_evaluation_configs', {
   problemId: text('problem_id').primaryKey(),
@@ -323,7 +470,10 @@ export const usersRelations = relations(users, ({ many }) => ({
   passwordResetTokens: many(passwordResetTokens),
   submissions: many(submissions),
   contests: many(contests),
+  contestRegistrations: many(contestRegistrations),
+  contestParticipants: many(contestParticipants),
   gameRuns: many(gameRuns),
+  activeGameSessions: many(activeGameSessions),
   evaluationJobs: many(evaluationJobs),
 }));
 
@@ -359,5 +509,16 @@ export const evaluationJobsRelations = relations(evaluationJobs, ({ one }) => ({
   user: one(users, {
     fields: [evaluationJobs.userDbId],
     references: [users.id],
+  }),
+}));
+
+export const contestParticipantsRelations = relations(contestParticipants, ({ one }) => ({
+  user: one(users, {
+    fields: [contestParticipants.userDbId],
+    references: [users.id],
+  }),
+  contest: one(contests, {
+    fields: [contestParticipants.contestId],
+    references: [contests.id],
   }),
 }));

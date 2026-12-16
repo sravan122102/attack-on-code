@@ -1,8 +1,17 @@
 import { NextResponse } from 'next/server';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, gt } from 'drizzle-orm';
 import { db } from '@/db/index.js';
-import { batches, contests, gameRuns, submissions, users } from '@/db/schema.js';
+import {
+  activeGameSessions,
+  batches,
+  contestRegistrations,
+  contests,
+  gameRuns,
+  submissions,
+  users,
+} from '@/db/schema.js';
 import { requireAuth } from '@/lib/server/authSecurity.js';
+import { getContestPhase } from '@/lib/server/contestEngine.js';
 import { getAllServerProblems } from '@/lib/server/problemsCatalogServer.js';
 import { stripProblemForClient } from '@/data/catalog/catalogFactory.js';
 import { getDailyQuestProblem, getUtcDateKey } from '@/lib/shared/gameDefinitions.js';
@@ -18,54 +27,75 @@ export async function GET(request) {
 
   try {
     const me = auth.user;
+    const now = new Date();
     const allProblems = await getAllServerProblems();
     const totalProblems = allProblems.length;
     const problemMap = new Map(allProblems.map((p) => [p.id, p]));
     const dailyQuest = getDailyQuestProblem(allProblems, getUtcDateKey());
     const weeklyPool = allProblems.slice(0, 5).map((p) => p.id);
 
-    const [lbUsers, mySubs, myRuns, dbContests, dbBatches] = await Promise.all([
-      db
-        .select({
-          id: users.id,
-          userId: users.userId,
-          fullName: users.fullName,
-          role: users.role,
-          batchName: users.batchName,
-          rating: users.rating,
-          xp: users.xp,
-          streak: users.streak,
-          solvedIds: users.solvedIds,
-          livesEarned: users.livesEarned,
-          totalScore: users.totalScore,
-          avgRuntimeMs: users.avgRuntimeMs,
-          preferredLanguage: users.preferredLanguage,
-          comboStreak: users.comboStreak,
-          bestCombo: users.bestCombo,
-          survivalBest: users.survivalBest,
-          timeAttackBest: users.timeAttackBest,
-          bossesDefeated: users.bossesDefeated,
-          achievements: users.achievements,
-          currentStage: users.currentStage,
-        })
-        .from(users)
-        .orderBy(desc(users.totalScore), desc(users.rating))
-        .limit(100),
-      db
-        .select()
-        .from(submissions)
-        .where(eq(submissions.userDbId, me.id))
-        .orderBy(desc(submissions.createdAt))
-        .limit(60),
-      db
-        .select()
-        .from(gameRuns)
-        .where(eq(gameRuns.userDbId, me.id))
-        .orderBy(desc(gameRuns.createdAt))
-        .limit(35),
-      db.select().from(contests).orderBy(desc(contests.createdAt)).limit(50),
-      db.select().from(batches).orderBy(desc(batches.createdAt)).limit(50),
-    ]);
+    const [lbUsers, mySubs, myRuns, dbContests, dbBatches, myRegs, activeSessionRows] =
+      await Promise.all([
+        db
+          .select({
+            id: users.id,
+            userId: users.userId,
+            fullName: users.fullName,
+            role: users.role,
+            batchName: users.batchName,
+            rating: users.rating,
+            xp: users.xp,
+            streak: users.streak,
+            solvedIds: users.solvedIds,
+            livesEarned: users.livesEarned,
+            totalScore: users.totalScore,
+            avgRuntimeMs: users.avgRuntimeMs,
+            preferredLanguage: users.preferredLanguage,
+            comboStreak: users.comboStreak,
+            bestCombo: users.bestCombo,
+            survivalBest: users.survivalBest,
+            timeAttackBest: users.timeAttackBest,
+            bossesDefeated: users.bossesDefeated,
+            achievements: users.achievements,
+            currentStage: users.currentStage,
+          })
+          .from(users)
+          .orderBy(desc(users.totalScore), desc(users.rating))
+          .limit(100),
+        db
+          .select()
+          .from(submissions)
+          .where(eq(submissions.userDbId, me.id))
+          .orderBy(desc(submissions.createdAt))
+          .limit(60),
+        db
+          .select()
+          .from(gameRuns)
+          .where(eq(gameRuns.userDbId, me.id))
+          .orderBy(desc(gameRuns.createdAt))
+          .limit(35),
+        db.select().from(contests).orderBy(desc(contests.createdAt)).limit(50),
+        db.select().from(batches).orderBy(desc(batches.createdAt)).limit(50),
+        db
+          .select({ contestId: contestRegistrations.contestId })
+          .from(contestRegistrations)
+          .where(eq(contestRegistrations.userDbId, me.id)),
+        db
+          .select()
+          .from(activeGameSessions)
+          .where(
+            and(
+              eq(activeGameSessions.userDbId, me.id),
+              eq(activeGameSessions.status, 'ACTIVE'),
+              gt(activeGameSessions.expiresAt, now)
+            )
+          )
+          .orderBy(desc(activeGameSessions.updatedAt))
+          .limit(1),
+      ]);
+
+    const regSet = new Set(myRegs.map((r) => r.contestId));
+    const activeSession = activeSessionRows[0] || null;
 
     const customProblemsClient = allProblems
       .filter((p) => p.id.startsWith('custom-') || p.isCustom)
@@ -76,6 +106,19 @@ export async function GET(request) {
       dailyQuestProblemId: dailyQuest?.id || 'lc-1',
       weeklyChallengeProblemIds: weeklyPool,
       user: me,
+      activeGameSession: activeSession
+        ? {
+            id: activeSession.id,
+            mode: activeSession.mode,
+            stageNumber: activeSession.stageNumber,
+            problemId: activeSession.problemId,
+            state: activeSession.stateJson,
+            startedAt:
+              activeSession.startedAt instanceof Date
+                ? activeSession.startedAt.toISOString()
+                : activeSession.startedAt,
+          }
+        : null,
       customProblems: customProblemsClient,
       leaderboard: lbUsers.map((u) => ({
         userId: u.userId,
@@ -153,27 +196,39 @@ export async function GET(request) {
           createdAt: r.createdAt instanceof Date ? r.createdAt.toISOString() : String(r.createdAt || ''),
         };
       }),
-      contests: dbContests.map((c) => ({
-        id: c.id,
-        title: c.title,
-        joinCode: c.joinCode,
-        inviteUrl: `https://attackoncode.gg/join/${c.joinCode}`,
-        status: c.status,
-        durationMinutes: c.durationMinutes,
-        elapsedMinutes: 0,
-        assignedBatchIds:
-          Array.isArray(c.assignedBatchIds) && c.assignedBatchIds.length > 0
-            ? c.assignedBatchIds
-            : ['batch-scouts'],
-        problemIds: Array.isArray(c.problemIds) ? c.problemIds : ['lc-1'],
-        scoringWeights: {
-          basePoints: 500,
-          timeDecayPerMin: 2,
-          runtimeBonusMax: 120,
-          complexityBonusMax: 150,
-        },
-        participantCount: c.participantCount,
-      })),
+      contests: dbContests.map((c) => {
+        const phase = getContestPhase(c, now);
+        return {
+          id: c.id,
+          title: c.title,
+          description: c.description,
+          joinCode: c.joinCode,
+          inviteUrl: `https://attackoncode.gg/join/${c.joinCode}`,
+          status: phase.status,
+          durationMinutes: c.durationMinutes,
+          startTime: c.startTime instanceof Date ? c.startTime.toISOString() : c.startTime,
+          endTime: c.endTime instanceof Date ? c.endTime.toISOString() : c.endTime,
+          startsInSec: phase.startsInSec,
+          remainingSec: phase.remainingSec,
+          elapsedMinutes: Math.floor(phase.elapsedSec / 60),
+          isSubmissionOpen: phase.isSubmissionOpen,
+          ratingEnabled: Boolean(c.ratingEnabled),
+          ratingFinalizedAt: c.ratingFinalizedAt,
+          isRegistered: regSet.has(c.id),
+          assignedBatchIds:
+            Array.isArray(c.assignedBatchIds) && c.assignedBatchIds.length > 0
+              ? c.assignedBatchIds
+              : ['batch-scouts'],
+          problemIds: Array.isArray(c.problemIds) ? c.problemIds : ['lc-1'],
+          scoringWeights: {
+            basePoints: 500,
+            timeDecayPerMin: 2,
+            runtimeBonusMax: 120,
+            complexityBonusMax: 150,
+          },
+          participantCount: c.participantCount,
+        };
+      }),
       batches: dbBatches.map((b) => ({
         id: b.id,
         name: b.name,

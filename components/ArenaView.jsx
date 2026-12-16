@@ -61,6 +61,8 @@ export function ArenaView({
   activeStage = ARENA_STAGES[0],
   gameMode = 'rescue',
   onChangeGameMode,
+  activeGameSession = null,
+  onGameSessionAction,
   dailyQuestProblemId,
   onToggleBookmark,
   reducedMotion = false,
@@ -103,6 +105,7 @@ export function ArenaView({
   const [timeRemainingSec, setTimeRemainingSec] = useState(480);
   const [problemStartMs, setProblemStartMs] = useState(() => Date.now());
   const [bossStep, setBossStep] = useState(0);
+  const [sessionPromptDismissed, setSessionPromptDismissed] = useState(false);
 
   // Bottom Testcase / Test Result panel
   const [consoleTab, setConsoleTab] = useState('testcase');
@@ -240,8 +243,10 @@ export function ArenaView({
     soundEngine.playClick();
     if (onClearRewardNotice) onClearRewardNotice();
     if (onChangeGameMode) onChangeGameMode(nextModeId);
+    setSessionPromptDismissed(true);
     setProblemStartMs(Date.now());
 
+    let nextPid = problem.id;
     if (nextModeId === 'survival') {
       setSurvivalWave(1);
       setSurvivalMistakes(0);
@@ -250,10 +255,51 @@ export function ArenaView({
     } else if (nextModeId === 'boss') {
       setBossStep(0);
       if (bossGauntlet[0]) {
+        nextPid = bossGauntlet[0].id;
         onSelectProblem(bossGauntlet[0].id);
       }
     } else if (nextModeId === 'daily_quest' && dailyQuestProblemId) {
+      nextPid = dailyQuestProblemId;
       onSelectProblem(dailyQuestProblemId);
+    }
+
+    if (onGameSessionAction) {
+      onGameSessionAction({
+        action: 'start',
+        mode: nextModeId,
+        problemId: nextPid,
+        stageNumber: activeStage?.stage || 1,
+      });
+    }
+  };
+
+  const handleResumeSession = () => {
+    if (!activeGameSession) return;
+    soundEngine.playJoinContest();
+    const s = activeGameSession.state || {};
+    if (onChangeGameMode) onChangeGameMode(activeGameSession.mode);
+    if (activeGameSession.mode === 'survival') {
+      setSurvivalWave(Math.max(1, Number(s.survivalWave) || 1));
+      setSurvivalMistakes(Math.max(0, Number(s.survivalMistakes) || 0));
+    } else if (activeGameSession.mode === 'boss') {
+      setBossStep(Math.max(0, Number(s.bossStep) || 0));
+    } else if (activeGameSession.mode === 'time_attack') {
+      const elapsedSinceStart = s.timeAttackStartedMs
+        ? Math.floor((Date.now() - Number(s.timeAttackStartedMs)) / 1000)
+        : 0;
+      setTimeRemainingSec(Math.max(15, 480 - Math.max(0, elapsedSinceStart)));
+    }
+    if (activeGameSession.problemId && activeGameSession.problemId !== problem.id) {
+      onSelectProblem(activeGameSession.problemId);
+    }
+    setSessionPromptDismissed(true);
+  };
+
+  const handleAbandonSession = () => {
+    soundEngine.playClick();
+    setSessionPromptDismissed(true);
+    if (onGameSessionAction) {
+      onGameSessionAction({ action: 'abandon' });
     }
   };
 
@@ -264,6 +310,15 @@ export function ArenaView({
     if (pick) {
       soundEngine.playJoinContest();
       onSelectProblem(pick.id);
+      if (onGameSessionAction) {
+        onGameSessionAction({
+          action: 'switch_problem',
+          sessionId: activeGameSession?.id,
+          mode: 'survival',
+          problemId: pick.id,
+          stageNumber: activeStage?.stage || 1,
+        });
+      }
     }
   };
 
@@ -725,6 +780,47 @@ export function ArenaView({
           )}
         </div>
       </div>
+
+      {/* Interrupted Run Recovery Banner */}
+      {!sessionPromptDismissed &&
+        activeGameSession &&
+        (activeGameSession.mode !== gameMode ||
+          activeGameSession.problemId !== problem.id ||
+          (activeGameSession.state?.survivalWave || 1) > 1 ||
+          (activeGameSession.state?.bossStep || 0) > 0) && (
+          <div className="rounded-2xl border border-[#22D3EE]/50 bg-[#0F1E36] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="font-mono text-[#A5F3FC]">
+              Recoverable{' '}
+              <span className="font-bold text-white uppercase">
+                {activeGameSession.mode.replace('_', ' ')}
+              </span>{' '}
+              session found
+              {activeGameSession.state?.survivalWave > 1
+                ? ` · Wave ${activeGameSession.state.survivalWave}`
+                : ''}
+              {activeGameSession.state?.bossStep > 0
+                ? ` · Boss ${activeGameSession.state.bossStep + 1}/3`
+                : ''}
+              .
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleResumeSession}
+                className="px-3 py-1.5 rounded-lg bg-[#22D3EE] text-[#0E0B1E] font-bold hover:brightness-110"
+              >
+                Resume Run
+              </button>
+              <button
+                type="button"
+                onClick={handleAbandonSession}
+                className="px-3 py-1.5 rounded-lg bg-[#181236] border border-[#34286A] text-[#C4B5FD] hover:text-white"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* 6-Game-Mode Selector Bar + Live Mode HUD */}
       <div className="rounded-2xl border border-[#2E235C] bg-[#140F2D] px-4 py-3 flex flex-wrap items-center justify-between gap-3">

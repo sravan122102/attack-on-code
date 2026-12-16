@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server';
-import { and, eq, gt, isNull } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull } from 'drizzle-orm';
 import { db } from '@/db/index.js';
 import {
+  activeGameSessions,
   contests,
+  evaluationAuditLogs,
   evaluationJobs,
   gameRuns,
   judgeReceipts,
@@ -17,7 +19,8 @@ import {
   toSafeUser,
   verifyCsrf,
 } from '@/lib/server/authSecurity.js';
-import { evaluateSubmissionProgression } from '@/lib/server/gameEngine.js';
+import { recordContestSubmissionTx } from '@/lib/server/contestEngine.js';
+import { evaluateSubmissionProgression, normalizeGameMode } from '@/lib/server/gameEngine.js';
 import { JUDGE_VERSION, resolveLanguageSpec } from '@/lib/server/judge/languages.js';
 import {
   getAllServerProblems,
@@ -26,6 +29,13 @@ import {
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+class TxAbortError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.httpStatus = status;
+  }
+}
 
 export async function POST(request) {
   const csrfError = verifyCsrf(request);
@@ -46,6 +56,7 @@ export async function POST(request) {
   const code = typeof body.code === 'string' ? body.code.slice(0, 30000) : '';
   const receiptNonce = typeof body.receiptNonce === 'string' ? body.receiptNonce.trim().slice(0, 128) : '';
   const jobId = typeof body.jobId === 'string' ? body.jobId.trim().slice(0, 128) : '';
+  const gameMode = normalizeGameMode(body.gameMode);
 
   if (!problemId || !spec || !code || (!receiptNonce && !jobId)) {
     return NextResponse.json(
@@ -68,10 +79,6 @@ export async function POST(request) {
   const subId = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-  const elapsedSec = Math.min(86400, Math.max(0, Math.round(Number(body.elapsedSec) || 0)));
-  const survivalWave = Math.min(500, Math.max(0, Math.round(Number(body.survivalWave) || 0)));
-  const bossCleared = Boolean(body.bossCleared);
-
   try {
     const result = await db.transaction(async (tx) => {
       let verifiedVerdict = null;
@@ -85,6 +92,8 @@ export async function POST(request) {
       let verifiedMaxPartialScore = 100;
       let verifiedComplexity = problem.targetComplexity || 'O(n)';
       let consumedJobId = null;
+      let consumedReceiptNonce = receiptNonce || null;
+      let jobStartedAt = null;
 
       if (jobId) {
         const consumedJobs = await tx
@@ -106,12 +115,13 @@ export async function POST(request) {
 
         const jobRow = consumedJobs[0];
         if (!jobRow) {
-          return {
-            errorStatus: 403,
-            errorMessage: 'Invalid, incomplete, non-submit, or already-consumed evaluation job.',
-          };
+          throw new TxAbortError(
+            403,
+            'Invalid, incomplete, non-submit, or already-consumed evaluation job.'
+          );
         }
 
+        consumedReceiptNonce = jobRow.receiptNonce || consumedReceiptNonce;
         if (jobRow.receiptNonce) {
           const consumedReceipt = await tx
             .update(judgeReceipts)
@@ -125,6 +135,7 @@ export async function POST(request) {
         }
 
         consumedJobId = jobRow.id;
+        jobStartedAt = jobRow.startedAt || jobRow.createdAt || null;
         verifiedVerdict = jobRow.verdict;
         verifiedPassedCount = Number(jobRow.passedCount) || 0;
         verifiedTotalCount = Math.max(1, Number(jobRow.totalCount) || 1);
@@ -135,7 +146,6 @@ export async function POST(request) {
         verifiedPartialScore = Number(jobRow.partialScore) || 0;
         verifiedMaxPartialScore = Math.max(1, Number(jobRow.maxPartialScore) || 100);
       } else {
-        // Atomically consume single-use receipt bound to user + problem + language + code hash
         const consumedRows = await tx
           .update(judgeReceipts)
           .set({ usedAt: now })
@@ -154,16 +164,16 @@ export async function POST(request) {
 
         const receipt = consumedRows[0];
         if (!receipt) {
-          return { errorStatus: 403, errorMessage: 'Invalid, expired, or already-used judge receipt.' };
+          throw new TxAbortError(403, 'Invalid, expired, or already-used judge receipt.');
         }
 
-        // Prevent replay via linked evaluationJobs row if one exists
         const linkedJobs = await tx
           .update(evaluationJobs)
           .set({ consumedAt: now, updatedAt: now })
           .where(and(eq(evaluationJobs.receiptNonce, receiptNonce), isNull(evaluationJobs.consumedAt)))
           .returning();
         consumedJobId = linkedJobs[0]?.id || null;
+        jobStartedAt = linkedJobs[0]?.startedAt || receipt.createdAt || null;
 
         verifiedVerdict = receipt.verdict;
         verifiedPassedCount = Number(receipt.passedCount) || 0;
@@ -192,7 +202,7 @@ export async function POST(request) {
         .limit(1);
 
       if (!freshUserRow) {
-        return { errorStatus: 404, errorMessage: 'User account not found.' };
+        throw new TxAbortError(404, 'User account not found.');
       }
 
       const [contestRow] = await tx
@@ -200,6 +210,129 @@ export async function POST(request) {
         .from(contests)
         .where(eq(contests.id, contestId))
         .limit(1);
+
+      let contestStanding = null;
+      if (contestRow) {
+        const contestOutcome = await recordContestSubmissionTx(tx, {
+          contestRow,
+          userRow: freshUserRow,
+          problem,
+          verdict: verifiedVerdict,
+          runtimeMs: verifiedRuntimeMs,
+          now,
+        });
+        if (contestOutcome.errorStatus) {
+          throw new TxAbortError(contestOutcome.errorStatus, contestOutcome.errorMessage);
+        }
+        contestStanding = contestOutcome.contestStanding;
+      }
+
+      // Server-authoritative active game session verification (prevents survivalWave / bossCleared / elapsedSec spoofing)
+      const activeSessions = await tx
+        .select()
+        .from(activeGameSessions)
+        .where(
+          and(
+            eq(activeGameSessions.userDbId, me.id),
+            eq(activeGameSessions.status, 'ACTIVE'),
+            gt(activeGameSessions.expiresAt, now)
+          )
+        )
+        .orderBy(desc(activeGameSessions.updatedAt))
+        .limit(1);
+
+      const gameSession = activeSessions[0] || null;
+      const sessionState =
+        gameSession?.stateJson && typeof gameSession.stateJson === 'object'
+          ? { ...gameSession.stateJson }
+          : {};
+
+      const sessionStartMs =
+        Number(sessionState.timeAttackStartedMs) ||
+        (gameSession?.startedAt instanceof Date ? gameSession.startedAt.getTime() : 0) ||
+        (jobStartedAt instanceof Date ? jobStartedAt.getTime() : now.getTime() - 15000);
+
+      const verifiedElapsedSec = Math.min(
+        86400,
+        Math.max(5, Math.round((now.getTime() - sessionStartMs) / 1000))
+      );
+
+      let verifiedSurvivalWave = 0;
+      let verifiedBossCleared = false;
+
+      if (gameMode === 'survival') {
+        const currentWave = Math.max(1, Number(sessionState.survivalWave) || 1);
+        const currentMistakes = Math.max(0, Number(sessionState.survivalMistakes) || 0);
+        if (verifiedVerdict === 'ACCEPTED') {
+          verifiedSurvivalWave = currentWave;
+          if (gameSession && gameSession.mode === 'survival') {
+            await tx
+              .update(activeGameSessions)
+              .set({
+                stateJson: {
+                  ...sessionState,
+                  survivalWave: currentWave + 1,
+                  timeAttackStartedMs: now.getTime(),
+                },
+                updatedAt: now,
+              })
+              .where(eq(activeGameSessions.id, gameSession.id));
+          }
+        } else {
+          const nextMistakes = currentMistakes + 1;
+          const resetToWave1 = nextMistakes > 2;
+          verifiedSurvivalWave = currentWave;
+          if (gameSession && gameSession.mode === 'survival') {
+            await tx
+              .update(activeGameSessions)
+              .set({
+                stateJson: {
+                  ...sessionState,
+                  survivalWave: resetToWave1 ? 1 : currentWave,
+                  survivalMistakes: resetToWave1 ? 0 : nextMistakes,
+                },
+                updatedAt: now,
+              })
+              .where(eq(activeGameSessions.id, gameSession.id));
+          }
+        }
+      } else if (gameMode === 'boss') {
+        const bossQueue = Array.isArray(sessionState.bossProblemIds)
+          ? sessionState.bossProblemIds
+          : [];
+        const bossStep = Math.max(0, Number(sessionState.bossStep) || 0);
+        if (verifiedVerdict === 'ACCEPTED' && gameSession && gameSession.mode === 'boss') {
+          if (bossQueue.length > 0 && bossStep >= bossQueue.length - 1 && bossQueue[bossStep] === problem.id) {
+            verifiedBossCleared = true;
+            await tx
+              .update(activeGameSessions)
+              .set({
+                status: 'COMPLETED',
+                completedAt: now,
+                stateJson: { ...sessionState, bossStep, cleared: true },
+                updatedAt: now,
+              })
+              .where(eq(activeGameSessions.id, gameSession.id));
+          } else if (bossQueue.length > 0 && bossQueue[bossStep] === problem.id) {
+            const nextStep = Math.min(bossQueue.length - 1, bossStep + 1);
+            await tx
+              .update(activeGameSessions)
+              .set({
+                problemId: bossQueue[nextStep] || problem.id,
+                stateJson: { ...sessionState, bossStep: nextStep, timeAttackStartedMs: now.getTime() },
+                updatedAt: now,
+              })
+              .where(eq(activeGameSessions.id, gameSession.id));
+          }
+        } else if (!gameSession && verifiedVerdict === 'ACCEPTED' && problem.difficulty === 'Hard') {
+          verifiedBossCleared = true;
+        }
+      } else if (gameSession && verifiedVerdict === 'ACCEPTED' && gameSession.problemId === problem.id) {
+        await tx
+          .update(activeGameSessions)
+          .set({ status: 'COMPLETED', completedAt: now, updatedAt: now })
+          .where(eq(activeGameSessions.id, gameSession.id));
+      }
 
       const [evalConfigRow] = await tx
         .select()
@@ -226,16 +359,24 @@ export async function POST(request) {
         runtimeMs: verifiedRuntimeMs,
         complexity: verifiedComplexity,
         language,
-        gameMode: body.gameMode,
-        elapsedSec,
-        survivalWave,
-        bossCleared,
+        gameMode,
+        elapsedSec: verifiedElapsedSec,
+        survivalWave: verifiedSurvivalWave,
+        bossCleared: verifiedBossCleared,
         distinctAcceptedLanguagesCount: acceptedLangSet.size,
         allCatalogProblems,
         partialScore: verifiedPartialScore,
         maxPartialScore: verifiedMaxPartialScore,
         partialScoringEnabled: Boolean(evalConfigRow?.partialScoringEnabled),
       });
+
+      // Keep competitive contest ELO decoupled from live arcade submission updates;
+      // contest ratings update via documented ELO algorithm upon contest finalization.
+      const userPatch = { ...evalOutcome.userPatch };
+      if (contestRow) {
+        userPatch.rating = freshUserRow.rating;
+        evalOutcome.scoreBreakdown.ratingDelta = 0;
+      }
 
       const subScore = evalOutcome.scoreBreakdown.totalScore;
       const subXp = evalOutcome.scoreBreakdown.xpEarned;
@@ -270,7 +411,7 @@ export async function POST(request) {
 
       const comboPeak = Math.max(
         Number(freshUserRow.bestCombo) || 0,
-        Number(evalOutcome.userPatch.comboStreak) || 0
+        Number(userPatch.comboStreak) || 0
       );
 
       await tx.insert(gameRuns).values({
@@ -283,13 +424,29 @@ export async function POST(request) {
         score: subScore,
         xpEarned: subXp,
         comboPeak,
-        survivalWave,
-        durationSec: elapsedSec,
+        survivalWave: verifiedSurvivalWave,
+        durationSec: verifiedElapsedSec,
+      });
+
+      await tx.insert(evaluationAuditLogs).values({
+        jobId: consumedJobId,
+        receiptNonce: consumedReceiptNonce,
+        userDbId: me.id,
+        action: 'RECEIPT_CONSUMED',
+        verdict: verifiedVerdict,
+        metadataJson: {
+          submissionId: subId,
+          problemId: problem.id,
+          contestId,
+          gameMode: evalOutcome.gameMode,
+          verifiedSurvivalWave,
+          verifiedBossCleared,
+        },
       });
 
       const updatedUserRows = await tx
         .update(users)
-        .set(evalOutcome.userPatch)
+        .set(userPatch)
         .where(eq(users.id, me.id))
         .returning();
 
@@ -300,11 +457,17 @@ export async function POST(request) {
         id: subId,
         user: safeUser,
         scoreBreakdown: evalOutcome.scoreBreakdown,
+        contestStanding,
         newlyUnlockedAchievements: evalOutcome.newlyUnlockedAchievements,
         newlyUnlockedStages: evalOutcome.newlyUnlockedStages,
         comboMultiplier: evalOutcome.comboMultiplier,
         gameMode: evalOutcome.gameMode,
         stageNumber: evalOutcome.stageNumber,
+        verifiedTelemetry: {
+          elapsedSec: verifiedElapsedSec,
+          survivalWave: verifiedSurvivalWave,
+          bossCleared: verifiedBossCleared,
+        },
         submission: {
           id: subId,
           userId: safeUser.userId,
@@ -344,19 +507,18 @@ export async function POST(request) {
           score: subScore,
           xpEarned: subXp,
           comboPeak,
-          survivalWave,
-          durationSec: elapsedSec,
+          survivalWave: verifiedSurvivalWave,
+          durationSec: verifiedElapsedSec,
           createdAt: now.toISOString(),
         },
       };
     });
 
-    if (result.errorStatus) {
-      return NextResponse.json({ error: result.errorMessage }, { status: result.errorStatus });
-    }
-
     return NextResponse.json(result, { status: 201 });
   } catch (err) {
+    if (err instanceof TxAbortError) {
+      return NextResponse.json({ error: err.message }, { status: err.httpStatus });
+    }
     console.error('POST /api/submissions failed:', err);
     return NextResponse.json({ error: 'Failed to save submission.' }, { status: 500 });
   }

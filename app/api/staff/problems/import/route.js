@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/db/index.js';
-import { customProblems } from '@/db/schema.js';
+import { customProblems, problemVersions } from '@/db/schema.js';
 import {
   parseJsonBody,
   requireAuth,
@@ -9,8 +9,11 @@ import {
 } from '@/lib/server/authSecurity.js';
 import { stripProblemForClient } from '@/data/catalog/catalogFactory.js';
 import { validateProblemReferenceSolution } from '@/lib/server/judgeService.js';
-import { invalidateServerCatalogCache } from '@/lib/server/problemsCatalogServer.js';
-import { validateAndBuildCustomProblemPayload } from '../route.js';
+import {
+  getAllServerProblems,
+  invalidateServerCatalogCache,
+} from '@/lib/server/problemsCatalogServer.js';
+import { validateAndBuildCustomProblemPayload } from '@/lib/server/customProblemHelper.js';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -35,6 +38,14 @@ export async function POST(request) {
     );
   }
 
+  const allExisting = await getAllServerProblems();
+  const seenTitles = new Set(
+    allExisting.map((p) => String(p.title || '').trim().toLowerCase())
+  );
+  const seenCodes = new Set(
+    allExisting.map((p) => String(p.code || '').trim().toUpperCase())
+  );
+
   const imported = [];
   const failed = [];
 
@@ -46,8 +57,26 @@ export async function POST(request) {
       continue;
     }
 
+    const normTitle = parsed.raw.title.trim().toLowerCase();
+    if (seenTitles.has(normTitle)) {
+      failed.push({
+        index: i,
+        title: parsed.raw.title,
+        error: 'Duplicate problem title in catalog or import batch.',
+      });
+      continue;
+    }
+    if (seenCodes.has(parsed.raw.code.toUpperCase())) {
+      failed.push({
+        index: i,
+        title: parsed.raw.title,
+        error: `Duplicate problem code "${parsed.raw.code}".`,
+      });
+      continue;
+    }
+
     const validation = validateProblemReferenceSolution(parsed.built);
-    if (!validation.ok) {
+    if (!validation.ok && parsed.isPublished) {
       failed.push({
         index: i,
         title: parsed.raw.title,
@@ -56,9 +85,15 @@ export async function POST(request) {
       continue;
     }
 
+    const qualityStatus = validation.ok ? 'verified' : 'needs_review';
+    const qualityNotes = validation.ok
+      ? `Passed ${validation.passedCount}/${validation.totalCount} cases in ${validation.runtimeMs}ms`
+      : String(validation.error || 'Reference validation failed').slice(0, 400);
+
     try {
       const r = parsed.raw;
-      await db.insert(customProblems).values({
+      const now = new Date();
+      const recordValues = {
         id: parsed.id,
         code: r.code,
         title: r.title,
@@ -84,10 +119,36 @@ export async function POST(request) {
         hiddenTestCases: r.hiddenTestCases,
         referenceSolution: r.referenceSolution,
         version: 1,
-        isPublished: true,
+        status: parsed.status,
+        qualityStatus,
+        qualityNotes,
+        isPublished: parsed.isPublished,
         createdByUserId: auth.user.id,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await db.transaction(async (tx) => {
+        await tx.insert(customProblems).values(recordValues);
+        await tx.insert(problemVersions).values({
+          problemId: parsed.id,
+          version: 1,
+          status: parsed.status,
+          qualityStatus,
+          changeSummary: `Bulk imported (${parsed.status})`,
+          snapshotJson: recordValues,
+          createdByUserId: auth.user.id,
+          createdAt: now,
+        });
       });
-      imported.push(stripProblemForClient(parsed.built));
+
+      seenTitles.add(normTitle);
+      seenCodes.add(r.code.toUpperCase());
+      imported.push({
+        ...stripProblemForClient(parsed.built),
+        status: parsed.status,
+        qualityStatus,
+      });
     } catch (err) {
       failed.push({
         index: i,

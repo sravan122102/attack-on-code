@@ -23,6 +23,8 @@ import { soundEngine } from '@/lib/client/soundEngine.js';
 import {
   apiRequest,
   clearClientSessionToken,
+  postGameSessionAction,
+  registerForContest,
   saveUserPreferences,
 } from '@/lib/client/apiClient.js';
 import { ACHIEVEMENTS, getStageMeta } from '@/lib/shared/gameDefinitions.js';
@@ -33,6 +35,7 @@ import { ArenaView } from './ArenaView.jsx';
 import { LeaderboardView } from './LeaderboardView.jsx';
 import { StudentDashboard } from './StudentDashboard.jsx';
 import { StaffStudioView } from './StaffStudioView.jsx';
+import { LearningAnalyticsView } from './LearningAnalyticsView.jsx';
 
 export default function AttackOnCodeApp({
   initialUser = null,
@@ -77,6 +80,7 @@ export default function AttackOnCodeApp({
   const [lastBroadcastNote, setLastBroadcastNote] = useState(null);
   const [lastRewardNotice, setLastRewardNotice] = useState(null);
   const [activeGameMode, setActiveGameMode] = useState('rescue');
+  const [activeGameSession, setActiveGameSession] = useState(null);
 
   const [soundOn, setSoundOn] = useState(true);
   const [crtEnabled, setCrtEnabled] = useState(false);
@@ -116,6 +120,7 @@ export default function AttackOnCodeApp({
       setDbContests(data.contests || []);
       setDbBatches(data.batches || []);
       setCustomProblems(data.customProblems || []);
+      setActiveGameSession(data.activeGameSession || null);
       if (data.dailyQuestProblemId) {
         setDailyQuestProblemId(data.dailyQuestProblemId);
       }
@@ -163,6 +168,7 @@ export default function AttackOnCodeApp({
     const base = [
       { id: 'problems', label: 'Problems' },
       { id: 'arena', label: 'Arena' },
+      { id: 'insights', label: 'Analytics' },
       { id: 'leaderboard', label: 'Leaderboard' },
       { id: 'contests', label: 'Contests' },
     ];
@@ -233,6 +239,7 @@ export default function AttackOnCodeApp({
     setDbLeaderboard([]);
     setDbContests([]);
     setDbBatches([]);
+    setActiveGameSession(null);
     setLastRewardNotice(null);
     setSecurityModalOpen(false);
     setActiveView('problems');
@@ -343,8 +350,12 @@ export default function AttackOnCodeApp({
       method: 'POST',
       body: {
         title: newContest.title,
+        description: newContest.description || '',
         joinCode: newContest.joinCode,
         durationMinutes: newContest.durationMinutes,
+        startTime: newContest.startTime || undefined,
+        endTime: newContest.endTime || undefined,
+        ratingEnabled: newContest.ratingEnabled !== undefined ? Boolean(newContest.ratingEnabled) : true,
         problemIds: newContest.problemIds,
         assignedBatchIds: newContest.assignedBatchIds,
       },
@@ -361,7 +372,13 @@ export default function AttackOnCodeApp({
     await loadAppState();
   };
 
-  const handleJoinByCodeOrLink = (rawInput) => {
+  const handleRegisterContest = async (contestId) => {
+    const res = await registerForContest({ contestId });
+    await loadAppState();
+    return res;
+  };
+
+  const handleJoinByCodeOrLink = async (rawInput) => {
     const trimmed = rawInput.trim();
     const codeCandidate = trimmed.includes('/')
       ? trimmed.split('/').filter(Boolean).pop()?.toUpperCase() || ''
@@ -373,15 +390,45 @@ export default function AttackOnCodeApp({
     if (!matched) {
       return {
         ok: false,
-        message: `No live contest found for code "${codeCandidate}". Try TITAN14 or SCOUT99.`,
+        message: `No contest found for code "${codeCandidate}". Try TITAN14 or check the invite code.`,
       };
     }
+
+    const isDbContest = dbContests.some((c) => c.id === matched.id);
+    if (isDbContest && !matched.isRegistered) {
+      try {
+        await registerForContest({ contestId: matched.id, joinCode: codeCandidate });
+        await loadAppState();
+      } catch (err) {
+        return {
+          ok: false,
+          message: err.message || 'Could not register for this contest.',
+        };
+      }
+    }
+
     setActiveContestId(matched.id);
+    if (matched.status === 'Upcoming') {
+      return {
+        ok: true,
+        message: `Registered for ${matched.title}! Match begins when the countdown reaches 00:00.`,
+      };
+    }
     if (matched.problemIds[0]) {
       setSelectedProblemId(matched.problemIds[0]);
     }
     setActiveView('arena');
     return { ok: true, message: `Joined ${matched.title}! Launching Arena...` };
+  };
+
+  const handleGameSessionAction = async (payload) => {
+    try {
+      const res = await postGameSessionAction(payload);
+      setActiveGameSession(res?.activeSession || null);
+      return res?.activeSession || null;
+    } catch {
+      return null;
+    }
   };
 
   if (!userProfile) {
@@ -621,6 +668,8 @@ export default function AttackOnCodeApp({
             activeStage={activeStage}
             gameMode={activeGameMode}
             onChangeGameMode={setActiveGameMode}
+            activeGameSession={activeGameSession}
+            onGameSessionAction={handleGameSessionAction}
             dailyQuestProblemId={dailyQuestProblemId}
             onToggleBookmark={handleToggleBookmark}
             reducedMotion={reducedMotion}
@@ -636,6 +685,10 @@ export default function AttackOnCodeApp({
             entries={mergedLeaderboard}
             lastBroadcastNote={lastBroadcastNote}
           />
+        )}
+
+        {activeView === 'insights' && (
+          <LearningAnalyticsView onAttackProblem={handleAttackProblem} />
         )}
 
         {activeView === 'contests' && (
@@ -654,6 +707,8 @@ export default function AttackOnCodeApp({
               setActiveView('arena');
               soundEngine.playJoinContest();
             }}
+            onRegisterContest={handleRegisterContest}
+            onRefreshState={loadAppState}
             onReplaySubmission={(sub) => {
               setSelectedProblemId(sub.problemId);
               setReplaySubmission(sub);

@@ -1,9 +1,12 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Award,
+  BarChart3,
+  CheckCircle2,
+  Clock,
   Crown,
   Flame,
   KeyRound,
@@ -11,11 +14,22 @@ import {
   Swords,
   Timer,
   Trophy,
+  X,
   Zap,
 } from 'lucide-react';
 import { ALL_DSA_SUBJECTS } from '@/data/top150Catalog.js';
 import { getRatingTier } from '@/data/platformData.js';
+import { fetchContestDetails, finalizeContest } from '@/lib/client/apiClient.js';
 import { soundEngine } from '@/lib/client/soundEngine.js';
+
+function formatCountdown(totalSec) {
+  const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m ${String(rem).padStart(2, '0')}s`;
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
 
 export function StudentDashboard({
   userProfile,
@@ -26,11 +40,28 @@ export function StudentDashboard({
   problems = [],
   gameRuns = [],
   onEnterContest,
+  onRegisterContest,
+  onRefreshState,
   onReplaySubmission,
   onJoinByCodeOrLink,
 }) {
   const [joinInput, setJoinInput] = useState('');
   const [joinFeedback, setJoinFeedback] = useState(null);
+  const [registeringId, setRegisteringId] = useState(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const [detailContestId, setDetailContestId] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState(null);
+  const [detailData, setDetailData] = useState(null);
+  const [finalizing, setFinalizing] = useState(false);
+
+  const isStaff = userProfile?.role === 'organizer' || userProfile?.role === 'admin';
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const ranked = [...leaderboard].sort((a, b) => b.totalScore - a.totalScore);
   const myIndex = ranked.findIndex((r) => r.isCurrentUser);
@@ -59,16 +90,69 @@ export function StudentDashboard({
     });
   }, [problems, solvedIds]);
 
-  const handleJoinSubmit = (e) => {
+  const handleJoinSubmit = async (e) => {
     e.preventDefault();
     if (!joinInput.trim()) return;
-    const res = onJoinByCodeOrLink(joinInput.trim());
+    const res = await onJoinByCodeOrLink(joinInput.trim());
     setJoinFeedback(res);
-    if (res.ok) {
+    if (res?.ok) {
       soundEngine.playJoinContest();
       setJoinInput('');
     } else {
       soundEngine.playCompileError();
+    }
+  };
+
+  const handleRegisterClick = async (contestId) => {
+    if (!onRegisterContest) return;
+    setRegisteringId(contestId);
+    setJoinFeedback(null);
+    try {
+      const res = await onRegisterContest(contestId);
+      soundEngine.playJoinContest();
+      setJoinFeedback({
+        ok: true,
+        message: `Registered for ${res.title || 'contest'}! (${res.participantCount} players registered)`,
+      });
+    } catch (err) {
+      soundEngine.playCompileError();
+      setJoinFeedback({
+        ok: false,
+        message: err.message || 'Unable to register for contest.',
+      });
+    } finally {
+      setRegisteringId(null);
+    }
+  };
+
+  const openContestDetails = async (contestId) => {
+    soundEngine.playClick();
+    setDetailContestId(contestId);
+    setDetailLoading(true);
+    setDetailError(null);
+    try {
+      const res = await fetchContestDetails(contestId);
+      setDetailData(res);
+    } catch (err) {
+      setDetailError(err.message || 'Failed to load contest details.');
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const handleFinalizeRatings = async (contestId) => {
+    setFinalizing(true);
+    setDetailError(null);
+    try {
+      await finalizeContest(contestId);
+      soundEngine.playVictoryFanfare();
+      const updated = await fetchContestDetails(contestId);
+      setDetailData(updated);
+      if (onRefreshState) await onRefreshState();
+    } catch (err) {
+      setDetailError(err.message || 'Could not finalize ratings.');
+    } finally {
+      setFinalizing(false);
     }
   };
 
@@ -174,10 +258,30 @@ export function StudentDashboard({
         </div>
       </div>
 
-      {/* Live Contests */}
+      {/* Live & Scheduled Contests */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {contests.map((c) => {
           const isActive = c.id === activeContestId;
+          const startMs = c.startTime ? new Date(c.startTime).getTime() : null;
+          const endMs = c.endTime ? new Date(c.endTime).getTime() : null;
+          let liveStatus = c.status || 'Live';
+          let countdownLabel = `${c.durationMinutes} min window`;
+
+          if (startMs && endMs) {
+            if (nowMs < startMs) {
+              liveStatus = 'Upcoming';
+              countdownLabel = `Starts in ${formatCountdown((startMs - nowMs) / 1000)}`;
+            } else if (nowMs > endMs) {
+              liveStatus = 'Ended';
+              countdownLabel = 'Window closed';
+            } else {
+              liveStatus = 'Live';
+              countdownLabel = `${formatCountdown((endMs - nowMs) / 1000)} remaining`;
+            }
+          }
+
+          const registered = c.isRegistered !== false;
+
           return (
             <div
               key={c.id}
@@ -189,51 +293,259 @@ export function StudentDashboard({
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <div className="flex items-center gap-2 text-xs font-mono">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
                     <span
                       className={
-                        c.status === 'Live'
+                        liveStatus === 'Live'
                           ? 'text-[#34D399] font-bold'
-                          : c.status === 'Upcoming'
+                          : liveStatus === 'Upcoming'
                           ? 'text-[#FACC15] font-bold'
                           : 'text-[#94A3B8]'
                       }
                     >
-                      {c.status.toUpperCase()}
+                      {liveStatus.toUpperCase()}
                     </span>
                     <span className="text-[#4C3D86]">·</span>
                     <span className="text-[#22D3EE]">CODE: {c.joinCode}</span>
+                    {c.ratingEnabled && (
+                      <>
+                        <span className="text-[#4C3D86]">·</span>
+                        <span className="text-[#C084FC]">
+                          {c.ratingFinalizedAt ? 'Rated (Finalized)' : 'Rated ELO'}
+                        </span>
+                      </>
+                    )}
                   </div>
                   <h2 className="text-lg font-bold text-white mt-1">{c.title}</h2>
+                  {c.description && (
+                    <p className="text-xs text-[#A78BFA] mt-0.5 line-clamp-2">{c.description}</p>
+                  )}
                 </div>
                 <Trophy className="w-5 h-5 text-[#FACC15] shrink-0" />
               </div>
 
-              <div className="flex flex-wrap items-center gap-4 text-xs font-mono text-[#C4B5FD] tabular-nums">
+              <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-[#C4B5FD] tabular-nums">
                 <span>{c.problemIds.length} Boss Problems</span>
                 <span>·</span>
                 <span>{c.durationMinutes} min</span>
                 <span>·</span>
                 <span>{c.participantCount} Players</span>
+                <span>·</span>
+                <span className="inline-flex items-center gap-1 text-[#22D3EE]">
+                  <Clock className="w-3.5 h-3.5" />
+                  {countdownLabel}
+                </span>
               </div>
 
-              <div className="pt-2 border-t border-[#2E235C] flex items-center justify-between gap-3">
-                <span className="text-[11px] font-mono text-[#7C6FAD] truncate">
-                  {c.inviteUrl}
-                </span>
+              <div className="pt-2 border-t border-[#2E235C] flex flex-wrap items-center justify-between gap-2.5">
                 <button
                   type="button"
-                  onClick={() => onEnterContest(c.id)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#22D3EE] to-[#8B5CF6] text-[#0E0B1E] font-bold text-xs shrink-0 arcade-press"
+                  onClick={() => openContestDetails(c.id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0E0B1E] border border-[#322764] hover:border-[#22D3EE] text-xs font-semibold text-[#C4B5FD] hover:text-white"
                 >
-                  <Swords className="w-3.5 h-3.5" />
-                  <span>Enter Arena</span>
+                  <BarChart3 className="w-3.5 h-3.5 text-[#22D3EE]" />
+                  <span>Standings & Stats</span>
                 </button>
+
+                <div className="flex items-center gap-2">
+                  {!registered && liveStatus !== 'Ended' && (
+                    <button
+                      type="button"
+                      disabled={registeringId === c.id}
+                      onClick={() => handleRegisterClick(c.id)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#F43F8E] to-[#A855F7] text-white font-bold text-xs shrink-0 disabled:opacity-50 arcade-press"
+                    >
+                      <span>{registeringId === c.id ? 'Registering...' : 'Register'}</span>
+                    </button>
+                  )}
+
+                  {registered && liveStatus === 'Upcoming' && (
+                    <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#064E3B]/40 border border-[#34D399]/50 text-[#34D399] font-mono text-xs">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Registered
+                    </span>
+                  )}
+
+                  {liveStatus === 'Live' && (
+                    <button
+                      type="button"
+                      disabled={!registered}
+                      onClick={() => onEnterContest(c.id)}
+                      title={!registered ? 'Register first to enter this contest' : 'Enter Arena'}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#22D3EE] to-[#8B5CF6] text-[#0E0B1E] font-bold text-xs shrink-0 disabled:opacity-40 arcade-press"
+                    >
+                      <Swords className="w-3.5 h-3.5" />
+                      <span>Enter Arena</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           );
         })}
       </div>
+
+      {/* Contest Standings & Analytics Drawer/Modal */}
+      {detailContestId && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-4xl max-h-[88vh] rounded-2xl border-2 border-[#3B2E70] bg-[#140F2D] overflow-hidden flex flex-col shadow-2xl">
+            <div className="px-5 py-4 border-b border-[#2E235C] bg-[#1B143B] flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[11px] font-mono text-[#22D3EE] uppercase">
+                  Contest Intelligence & Standings
+                </div>
+                <h3 className="text-base font-bold text-white">
+                  {detailData?.contest?.title || 'Loading contest...'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDetailContestId(null);
+                  setDetailData(null);
+                }}
+                aria-label="Close contest standings"
+                className="p-1.5 rounded-lg bg-[#0E0B1E] border border-[#322764] text-[#C4B5FD] hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-5">
+              {detailLoading ? (
+                <div className="py-10 text-center text-xs font-mono text-[#A78BFA]">
+                  Loading standings and problem solve rates...
+                </div>
+              ) : detailError ? (
+                <div className="p-4 rounded-xl bg-[#4C0519]/60 border border-[#F43F8E]/60 text-xs font-mono text-[#FECDD3]">
+                  {detailError}
+                </div>
+              ) : detailData ? (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#0E0B1E] border border-[#251C4D] p-4 text-xs font-mono">
+                    <div className="flex flex-wrap items-center gap-3 text-[#C4B5FD]">
+                      <span className="text-[#22D3EE] font-bold">
+                        {detailData.contest.status}
+                      </span>
+                      <span>·</span>
+                      <span>Code: {detailData.contest.joinCode}</span>
+                      <span>·</span>
+                      <span>{detailData.standings?.length || 0} Ranked Players</span>
+                    </div>
+                    {isStaff &&
+                      detailData.contest.ratingEnabled &&
+                      !detailData.contest.ratingFinalizedAt && (
+                        <button
+                          type="button"
+                          disabled={finalizing}
+                          onClick={() => handleFinalizeRatings(detailData.contest.id)}
+                          className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#FACC15] to-[#F43F8E] text-[#0E0B1E] font-bold text-xs disabled:opacity-50"
+                        >
+                          {finalizing ? 'Finalizing...' : 'Finalize Ratings & ELO'}
+                        </button>
+                      )}
+                    {detailData.contest.ratingFinalizedAt && (
+                      <span className="text-[#34D399] font-bold">
+                        ELO Ratings Finalized
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Problem Solve Rates */}
+                  {Array.isArray(detailData.problemAnalytics) &&
+                    detailData.problemAnalytics.length > 0 && (
+                      <div className="space-y-2">
+                        <h4 className="text-xs font-mono uppercase text-[#A78BFA]">
+                          Problem Solve Breakdown
+                        </h4>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          {detailData.problemAnalytics.map((pa) => {
+                            const pObj = problems.find((p) => p.id === pa.problemId);
+                            return (
+                              <div
+                                key={pa.problemId}
+                                className="p-3 rounded-xl bg-[#0E0B1E] border border-[#251C4D] text-xs space-y-1"
+                              >
+                                <div className="font-semibold text-white truncate">
+                                  <span className="font-mono text-[#22D3EE] mr-1.5">
+                                    {pObj?.code || pa.problemId}
+                                  </span>
+                                  {pObj?.title || ''}
+                                </div>
+                                <div className="font-mono text-[#94A3B8] tabular-nums">
+                                  Solved: <span className="text-[#34D399]">{pa.solved}</span> /{' '}
+                                  {pa.attempts} attempts
+                                  {pa.solveRatePct !== null ? ` (${pa.solveRatePct}%)` : ''}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                  {/* Standings Table */}
+                  <div className="rounded-xl border border-[#2E235C] bg-[#0E0B1E] overflow-hidden">
+                    <div className="px-4 py-2.5 border-b border-[#251C4D] text-xs font-bold text-white">
+                      Participant Rankings
+                    </div>
+                    {detailData.standings?.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-[#94A3B8]">
+                        No participants or submissions recorded in this contest yet.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-xs font-mono">
+                          <thead>
+                            <tr className="border-b border-[#251C4D] text-[#A78BFA]">
+                              <th className="py-2 px-3">Rank</th>
+                              <th className="py-2 px-3">Scout</th>
+                              <th className="py-2 px-3 text-right">Solved</th>
+                              <th className="py-2 px-3 text-right">Score</th>
+                              <th className="py-2 px-3 text-right">Penalty</th>
+                              <th className="py-2 px-3 text-right">ELO Delta</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#1D153F] tabular-nums">
+                            {detailData.standings.map((row) => (
+                              <tr key={row.userDbId} className="hover:bg-[#191339]">
+                                <td className="py-2 px-3 text-[#FACC15] font-bold">#{row.rank}</td>
+                                <td className="py-2 px-3 text-white font-sans font-medium">
+                                  @{row.handle} · <span className="text-[#94A3B8]">{row.displayName}</span>
+                                </td>
+                                <td className="py-2 px-3 text-right text-[#34D399]">{row.solvedCount}</td>
+                                <td className="py-2 px-3 text-right text-[#22D3EE] font-bold">
+                                  {row.totalScore}
+                                </td>
+                                <td className="py-2 px-3 text-right text-[#94A3B8]">
+                                  {Math.round((row.penaltySec || 0) / 60)}m
+                                </td>
+                                <td
+                                  className={`py-2 px-3 text-right font-bold ${
+                                    row.ratingDelta > 0
+                                      ? 'text-[#34D399]'
+                                      : row.ratingDelta < 0
+                                      ? 'text-[#F43F8E]'
+                                      : 'text-[#94A3B8]'
+                                  }`}
+                                >
+                                  {row.ratingDelta > 0
+                                    ? `+${row.ratingDelta}`
+                                    : row.ratingDelta || '—'}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 24-Topic DSA Mastery Grid */}
       {problems.length > 0 && (

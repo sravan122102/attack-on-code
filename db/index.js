@@ -352,6 +352,7 @@ function createInMemoryDrizzleDb() {
       let whereExpr = null;
       let orderExprs = [];
       let limitCount = null;
+      let offsetCount = 0;
 
       const executeSelect = () => {
         const baseName = getTableName(fromTable);
@@ -408,8 +409,9 @@ function createInMemoryDrizzleDb() {
           }
         }
 
-        if (limitCount !== null) {
-          contexts = contexts.slice(0, limitCount);
+        if (offsetCount > 0 || limitCount !== null) {
+          const end = limitCount !== null ? offsetCount + limitCount : undefined;
+          contexts = contexts.slice(offsetCount, end);
         }
 
         if (!projection) {
@@ -449,6 +451,10 @@ function createInMemoryDrizzleDb() {
         },
         limit(n) {
           limitCount = n;
+          return builder;
+        },
+        offset(n) {
+          offsetCount = Math.max(0, Number(n) || 0);
           return builder;
         },
         then(resolve, reject) {
@@ -649,16 +655,88 @@ export const createPool = () => {
       user: process.env['SQL_USER'],
       password: process.env['SQL_PASSWORD'],
       database: process.env['SQL_DB_NAME'],
-      max: 10,
+      max: Number(process.env['PG_POOL_MAX']) || 15,
+      idleTimeoutMillis: 10000,
       connectionTimeoutMillis: 15000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10000,
+      allowExitOnIdle: true,
+      statement_timeout: 25000,
+      query_timeout: 25000,
     });
 
     globalThis._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err);
+      const msg = String(err?.message || err || '');
+      const code = String(err?.code || '');
+      const isTransientIdleDrop =
+        msg.includes('Connection terminated unexpectedly') ||
+        code === 'ECONNRESET' ||
+        code === 'ETIMEDOUT' ||
+        code === 'EPIPE' ||
+        code === '57P01' ||
+        code === '57P02' ||
+        code === '57P03' ||
+        code === '08006' ||
+        code === '08003';
+      if (isTransientIdleDrop) {
+        // pg.Pool automatically evicts this idle client and reconnects on next query
+        return;
+      }
+      console.error('SQL pool client error:', msg);
     });
   }
   return globalThis._postgresPool;
 };
+
+export function getPoolMetrics() {
+  const pool = globalThis._postgresPool || null;
+  if (!pool) {
+    return { mode: 'local-fallback', totalCount: 0, idleCount: 0, waitingCount: 0 };
+  }
+  return {
+    mode: 'postgresql',
+    totalCount: pool.totalCount,
+    idleCount: pool.idleCount,
+    waitingCount: pool.waitingCount,
+  };
+}
+
+export async function checkDatabaseHealth(timeoutMs = 3000) {
+  const started = Date.now();
+  const pool = createPool();
+  if (!pool) {
+    return {
+      ok: true,
+      mode: 'local-fallback',
+      latencyMs: Date.now() - started,
+      pool: getPoolMetrics(),
+    };
+  }
+  let timer;
+  try {
+    await Promise.race([
+      pool.query('SELECT 1 AS ok'),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('DB health ping timed out')), timeoutMs);
+      }),
+    ]);
+    return {
+      ok: true,
+      mode: 'postgresql',
+      latencyMs: Date.now() - started,
+      pool: getPoolMetrics(),
+    };
+  } catch {
+    return {
+      ok: false,
+      mode: 'postgresql',
+      latencyMs: Date.now() - started,
+      pool: getPoolMetrics(),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 let db;
 try {

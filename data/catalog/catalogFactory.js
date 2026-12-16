@@ -224,6 +224,7 @@ export function buildStarterCode(methodName, params, returnType, targetComplexit
   const pyParams = params.map((p) => `${p.name}: ${pyType(p.type)}`).join(', ');
   const cppParams = params.map((p) => `${cppType(p.type, true)} ${p.name}`).join(', ');
   const javaParams = params.map((p) => `${javaType(p.type)} ${p.name}`).join(', ');
+  const jsParams = params.map((p) => p.name).join(', ');
   const cParamsParts = params.map(cParamDecl);
   if (returnType === 'int[]' || returnType === 'long[]' || returnType === 'string[]') {
     cParamsParts.push('int* returnSize');
@@ -237,6 +238,7 @@ export function buildStarterCode(methodName, params, returnType, targetComplexit
     cpp: `class Solution {\npublic:\n    ${cppType(returnType, false)} ${methodName}(${cppParams}) {\n        // Write your ${targetComplexity} solution here\n        \n    }\n};`,
     java: `class Solution {\n    public ${javaType(returnType)} ${methodName}(${javaParams}) {\n        // Write your ${targetComplexity} solution here\n        \n    }\n}`,
     c: `${cRetType(returnType)} ${methodName}(${cParams}) {\n    // Write your ${targetComplexity} solution here\n    \n}`,
+    javascript: `/**\n * @return {${returnType}}\n */\nfunction ${methodName}(${jsParams}) {\n    // Write your ${targetComplexity} solution here\n    \n}`,
   };
 }
 

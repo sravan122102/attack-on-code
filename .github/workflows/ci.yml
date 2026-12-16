@@ -1,0 +1,44 @@
+name: Attack on Code CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install native judge toolchains (g++, gcc, python3)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ gcc python3
+
+      - name: Install dependencies
+        run: npm ci || npm install
+
+      - name: Lint codebase
+        run: npm run lint
+
+      - name: Run platform unit, security & engine tests
+        run: npm run test
+
+      - name: Validate 330+ problem catalog
+        run: npm run validate:catalog
+
+      - name: Run Judge V2 sandbox & concurrency test suite
+        run: npm run test:judge
+
+      - name: Production Next.js build
+        run: npm run build

@@ -3,11 +3,11 @@ import './globals.css';
 export const metadata = {
   title: 'Attack on Code — Competitive Coding Arena',
   description:
-    'Attack on Code is a colorful gamified competitive programming platform where students solve 150 algorithmic challenges, rescue their hanging stickman across test cases, and climb the live leaderboard.',
+    'Attack on Code is a gamified competitive programming platform where students solve 330+ algorithmic challenges across 24 DSA topics, rescue their hanging stickman across test cases, and climb live leaderboards.',
   openGraph: {
     title: 'Attack on Code — Competitive Coding Arena',
     description:
-      'Solve function-oriented challenges, rescue your hanging stickman test case by test case, and climb the live Attack on Code leaderboard.',
+      'Solve 330+ function-oriented challenges across 24 DSA topics, rescue your hanging stickman test case by test case, and compete on Attack on Code.',
     type: 'website',
   },
   twitter: {
